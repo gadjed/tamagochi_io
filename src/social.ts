@@ -1,0 +1,207 @@
+// Стосунки між тваринками, зустрічі, вагітність, народження. Чиста логіка
+import { BABY_NAMES, MAX_PETS, PREGNANCY, REST_AFTER_BIRTH } from './config'
+import { jitter, rollLook, type Hair, type Look } from './look'
+import { clamp, isAdult, isSick } from './sim'
+import { makePet, type Pet, type Save, type Sex, type Traits } from './state'
+
+export const relKey = (a: number, b: number) => (a < b ? `${a}-${b}` : `${b}-${a}`)
+
+/** детермінований «характерний» шум пари */
+function pairNoise(a: Pet, b: Pet) {
+  let h = (Math.min(a.seed, b.seed) * 31 + Math.max(a.seed, b.seed)) >>> 0
+  h = Math.imul(h ^ (h >>> 16), 0x45d9f3b) >>> 0
+  h = Math.imul(h ^ (h >>> 16), 0x45d9f3b) >>> 0
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296 * 2 - 1
+}
+
+export const isFamily = (a: Pet, b: Pet) =>
+  !!(a.parents?.includes(b.id) || b.parents?.includes(a.id) ||
+    (a.parents && b.parents && a.parents[0] === b.parents[0]))
+
+/**
+ * Сумісність характерів, приблизно −50…60. Ласкаві й схожі за темпераментом ладнають,
+ * двоє полохливих чи «двигун» із «флегмою» — гірше. Рідні ладнають краще.
+ */
+export function compat(a: Pet, b: Pet) {
+  const ta = a.traits, tb = b.traits
+  let v = 5 + (ta.affection + tb.affection) * 0.18
+  v -= Math.abs(ta.playfulness - tb.playfulness) * 0.35
+  v -= Math.abs(ta.bravery - tb.bravery) * 0.15
+  v -= Math.max(0, 50 - (ta.bravery + tb.bravery) / 2) * 0.3
+  v += pairNoise(a, b) * 25
+  if (a.species !== b.species) v *= 0.5
+  if (isFamily(a, b)) v += 25
+  return clamp(v, -50, 60)
+}
+
+export function getRel(s: Save, a: Pet, b: Pet) {
+  const k = relKey(a.id, b.id)
+  // перше знайомство: насторожено, але з ухилом у бік характерів
+  s.relations[k] ??= Math.round(compat(a, b) * 0.4)
+  return s.relations[k]
+}
+
+export function addRel(s: Save, a: Pet, b: Pet, d: number) {
+  const k = relKey(a.id, b.id)
+  s.relations[k] = clamp(getRel(s, a, b) + d, -100, 100)
+  return s.relations[k]
+}
+
+export function relLabel(v: number) {
+  if (v >= 60) return { icon: '💞', text: 'нерозлучні' }
+  if (v >= 25) return { icon: '😊', text: 'дружать' }
+  if (v > -25) return { icon: '🙂', text: 'нейтрально' }
+  if (v > -60) return { icon: '😤', text: 'не ладнають' }
+  return { icon: '🥊', text: 'вороги' }
+}
+
+export const MATE_REL = 60
+export const SPAR_REL = -25
+
+/** причина, чому пара не може мати малюків, або null */
+export function mateBlocker(s: Save, a: Pet, b: Pet): string | null {
+  if (a.species !== b.species) return 'різні види'
+  if (a.sex === b.sex) return 'одна стать'
+  if (!isAdult(a) || !isAdult(b)) return 'ще малі'
+  if (isFamily(a, b)) return 'родичі'
+  const mom = a.sex === 'f' ? a : b
+  if (mom.pregnancy) return 'вже вагітна'
+  if (mom.rest > 0) return 'мама відпочиває після пологів'
+  if (isSick(a) || isSick(b) || a.stats.health < 55 || b.stats.health < 55) return 'нездужають'
+  if (s.pets.length >= MAX_PETS) return 'забагато тваринок'
+  if (getRel(s, a, b) < MATE_REL) return 'замало симпатії'
+  return null
+}
+
+export type Meeting = 'sniff' | 'cuddle' | 'spar' | 'mate'
+
+/**
+ * Зустріч двох тваринок: обирає, що станеться, і змінює стосунки.
+ * crowd — перевищення місткості клітки: у тісноті сваряться частіше.
+ */
+export function meet(s: Save, a: Pet, b: Pet, crowd: number, rnd: () => number = Math.random): Meeting {
+  const rel = getRel(s, a, b)
+  const c = compat(a, b)
+  if (a.species !== b.species) {
+    // різні види одне одного не розуміють: лише насторожено обнюхуються
+    addRel(s, a, b, -3)
+    return 'sniff'
+  }
+  if (!mateBlocker(s, a, b) && rnd() < 0.45) {
+    addRel(s, a, b, 2)
+    conceive(a.sex === 'f' ? a : b, a.sex === 'f' ? b : a)
+    return 'mate'
+  }
+  if (rel <= SPAR_REL && rnd() < 0.55 + crowd * 0.3) {
+    addRel(s, a, b, -2)
+    // смішно лише збоку: обом після сутички зле
+    for (const p of [a, b]) p.stats.fun = clamp(p.stats.fun - 6)
+    return 'spar'
+  }
+  if (rel >= 25 && rnd() < 0.6) {
+    addRel(s, a, b, 4 - crowd * 4)
+    return 'cuddle'
+  }
+  // обнюхались: стосунки тягнуться до сумісності характерів, у тісноті — гіршають
+  addRel(s, a, b, (c - rel) * 0.15 + 1.5 - crowd * 6)
+  return 'sniff'
+}
+
+export function conceive(mom: Pet, dad: Pet) {
+  mom.pregnancy = { t: 0, dur: PREGNANCY[mom.species].dur, father: dad.id }
+}
+
+/** постійне тертя в тісній клітці: стосунки всіх пар повільно гіршають */
+export function crowdDrift(s: Save, pets: Pet[], crowd: number, dt: number) {
+  if (crowd <= 0) return
+  for (let i = 0; i < pets.length; i++) {
+    for (let j = i + 1; j < pets.length; j++) addRel(s, pets[i], pets[j], -crowd * 0.03 * dt)
+  }
+}
+
+const pickOf = <T>(rnd: () => number, a: T, b: T) => (rnd() < 0.5 ? a : b)
+
+function mixColor(a: number, b: number, k: number) {
+  const ch = (s: number) => Math.round(((a >> s) & 255) * (1 - k) + ((b >> s) & 255) * k)
+  return (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
+/** малюк схожий на батьків: окрас і шерсть від одного з них, іноді — мутація */
+export function inheritLook(m: Look, f: Look, species: Pet['species'], rnd: () => number): Look {
+  const random = rollLook(species, rnd)
+  const src = pickOf(rnd, m, f)
+  const other = src === m ? f : m
+  const avg = (k: 'size' | 'chub' | 'ears' | 'eyeSize' | 'whiskers', lo: number, hi: number) =>
+    clamp((m[k] + f[k]) / 2 + (rnd() - 0.5) * 0.08, lo, hi)
+  const mutate = rnd() < 0.15
+  const blend = rnd() < 0.3 ? 0.35 : 0
+  const hair: Hair = rnd() < 0.1 ? random.hair : pickOf(rnd, m.hair, f.hair)
+  return {
+    pattern: mutate ? random.pattern : src.pattern,
+    colorName: src.colorName,
+    main: jitter(mixColor(src.main, other.main, blend), rnd, 0.04),
+    light: src.light,
+    second: mutate ? random.second : pickOf(rnd, src.second, other.second),
+    white: src.white,
+    eye: src.pattern === 'himalayan' && !mutate ? 'red' : pickOf(rnd, m.eye, f.eye),
+    hair,
+    skin: pickOf(rnd, m.skin, f.skin),
+    size: avg('size', 0.9, 1.1),
+    chub: avg('chub', 0.9, 1.15),
+    ears: avg('ears', 0.82, 1.22),
+    eyeSize: avg('eyeSize', 0.88, 1.18),
+    whiskers: avg('whiskers', 0.78, 1.28),
+    noise: Math.floor(rnd() * 1e9),
+    ...(species === 'rabbit' ? { lop: rnd() < 0.1 ? !src.lop : pickOf(rnd, !!m.lop, !!f.lop) } : {}),
+  }
+}
+
+export function inheritTraits(a: Traits, b: Traits, rnd: () => number): Traits {
+  const t = (k: keyof Traits) => Math.round(clamp((a[k] + b[k]) / 2 + (rnd() - 0.5) * 30, 5, 100))
+  return { bravery: t('bravery'), curiosity: t('curiosity'), gluttony: t('gluttony'), playfulness: t('playfulness'), affection: t('affection') }
+}
+
+function babyName(s: Save, sex: Sex, rnd: () => number) {
+  const used = new Set(s.pets.map((p) => p.name))
+  const pool = BABY_NAMES[sex].filter((n) => !used.has(n))
+  if (pool.length) return pool[Math.floor(rnd() * pool.length)]
+  return `${BABY_NAMES[sex][Math.floor(rnd() * BABY_NAMES[sex].length)]} ${s.nextId}`
+}
+
+export const dueNow = (p: Pet) => !!p.pregnancy && p.pregnancy.t >= p.pregnancy.dur
+
+/** пологи: малюки з'являються в клітці мами. Повертає новонароджених */
+export function giveBirth(s: Save, mom: Pet, rnd: () => number = Math.random): Pet[] {
+  const preg = mom.pregnancy
+  if (!preg) return []
+  const dad = s.pets.find((p) => p.id === preg.father)
+  const dadLook = dad?.look ?? rollLook(mom.species, rnd)
+  const dadTraits = dad?.traits ?? mom.traits
+  const [lo, hi] = PREGNANCY[mom.species].litter
+  const n = Math.min(lo + Math.floor(rnd() * (hi - lo + 1)), MAX_PETS - s.pets.length)
+  const babies: Pet[] = []
+  for (let i = 0; i < n; i++) {
+    const sex: Sex = rnd() < 0.5 ? 'f' : 'm'
+    const baby = makePet(s, mom.species, babyName(s, sex, rnd), rnd, {
+      sex,
+      age: 0,
+      cage: mom.cage,
+      look: inheritLook(mom.look, dadLook, mom.species, rnd),
+      traits: inheritTraits(mom.traits, dadTraits, rnd),
+    })
+    baby.parents = [mom.id, preg.father]
+    // мамі вони довіряють, людині — ще ні
+    baby.stats.trust = clamp(Math.round((mom.stats.trust + (dad?.stats.trust ?? 30)) / 4), 10, 40)
+    baby.stats.satiety = 70
+    baby.stats.energy = 70
+    s.pets.push(baby)
+    babies.push(baby)
+    s.relations[relKey(mom.id, baby.id)] = 70
+  }
+  for (let i = 0; i < babies.length; i++) {
+    for (let j = i + 1; j < babies.length; j++) s.relations[relKey(babies[i].id, babies[j].id)] = 50
+  }
+  mom.pregnancy = null
+  mom.rest = REST_AFTER_BIRTH
+  return babies
+}

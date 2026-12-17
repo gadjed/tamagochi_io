@@ -1,9 +1,10 @@
 import * as THREE from 'three'
-import { CAGE, SPECIES, SPOTS, type FoodId, type ItemId } from './config'
-import type { Equipment } from './scene/items'
+import { SPECIES, type FoodId, type ItemId, type Spots } from './config'
 import type { Tool } from './scene/hand'
-import { clamp, emotionOf, isSick, MAX_POOPS } from './sim'
-import type { Save, TrickId } from './state'
+import type { Obstacle } from './scene/items'
+import { clamp, emotionOf, growth, homesick, isAdult, isSick, MAX_POOPS } from './sim'
+import type { Meeting } from './social'
+import type { Cage, Pet, TrickId } from './state'
 
 export interface FoodDrop { id: FoodId; x: number; z: number; mesh: THREE.Object3D }
 
@@ -11,27 +12,129 @@ export interface HandInfo {
   x: number
   z: number
   speed: number
+  /** рука над клітекою цієї тваринки */
   inside: boolean
   tool: Tool
   food: FoodId | null
   pressed: boolean
+  /** курсор саме над цією тваринкою */
   overPet: boolean
-  /** натискання почалося на тваринці */
+  /** натискання почалося на цій тваринці */
   grab: boolean
+  /** можна взяти на руки й без довіри 60 (на вигулі) */
+  easyGrab?: boolean
+}
+
+export interface Rect { minX: number; maxX: number; minZ: number; maxZ: number }
+/** поверх: прямокутник, по якому можна ходити, на висоті y */
+export interface Level extends Rect { y: number }
+export interface RampEnd { x: number; z: number; lvl: number }
+/** драбинка між поверхами */
+export interface Ramp { lo: RampEnd; hi: RampEnd }
+/** прохід із зони: точка з цього боку й точка з того */
+export interface Door { x: number; z: number; ox: number; oz: number; to: number }
+/** частина нижнього поверху зі стінами: хатинка, кімната */
+export interface Zone extends Rect { doors: Door[] }
+
+/** місце, де ходить тваринка: клітка або квартира */
+export interface Place {
+  cage: Cage
+  spots: Spots
+  levels: Level[]
+  ramps: Ramp[]
+  /** тверді прямокутники на підлозі: стінки хатинки, меблі, стіни */
+  boxes: Rect[]
+  zones: Zone[]
+  eq: { obstacles: Obstacle[]; wheelRotor?: THREE.Object3D }
+  /** квартира, а не клітка */
+  roam: boolean
+  /** цікаві місця для вигулу; hide — схованка, щоб поспати */
+  pois: { x: number; z: number; hide?: boolean; table?: boolean }[]
+}
+
+export const inRect = (r: Rect, x: number, z: number, m = 0) =>
+  x >= r.minX - m && x <= r.maxX + m && z >= r.minZ - m && z <= r.maxZ + m
+
+/** найвищий поверх над точкою (для того, кого відпустили з руки) */
+export function levelAt(pl: Place, x: number, z: number) {
+  for (let i = pl.levels.length - 1; i > 0; i--) if (inRect(pl.levels[i], x, z)) return i
+  return 0
+}
+
+export function zoneOf(pl: Place, x: number, z: number) {
+  return pl.zones.findIndex((r) => inRect(r, x, z))
+}
+
+/** куди йти спершу, щоб потрапити в іншу зону: до дверей, потім крізь них */
+export function via(pl: Place, x: number, z: number, tx: number, tz: number) {
+  const a = zoneOf(pl, x, z), b = zoneOf(pl, tx, tz)
+  if (a === b) return null
+  if (a >= 0) {
+    const d = pl.zones[a].doors.find((d) => d.to === b) ?? pl.zones[a].doors[0]
+    return d ? { x: d.x, z: d.z, ox: d.ox, oz: d.oz } : null
+  }
+  // з відкритого простору — у зону через її двері назовні
+  const d = pl.zones[b].doors.find((d) => d.to === -1)
+  return d ? { x: d.ox, z: d.oz, ox: d.x, oz: d.z } : null
+}
+
+/** виштовхує коло з прямокутника */
+export function pushOut(r: Rect, x: number, z: number, rad: number) {
+  const cx = THREE.MathUtils.clamp(x, r.minX, r.maxX), cz = THREE.MathUtils.clamp(z, r.minZ, r.maxZ)
+  const dx = x - cx, dz = z - cz
+  const d = Math.hypot(dx, dz)
+  if (d >= rad) return null
+  if (d > 1e-4) return { x: cx + (dx / d) * rad, z: cz + (dz / d) * rad }
+  // центр усередині: до найближчої грані
+  const opts = [
+    { x: r.minX - rad, z, k: x - r.minX }, { x: r.maxX + rad, z, k: r.maxX - x },
+    { x, z: r.minZ - rad, k: z - r.minZ }, { x, z: r.maxZ + rad, k: r.maxZ - z },
+  ]
+  return opts.sort((p, q) => p.k - q.k)[0]
+}
+
+/** випадкова вільна точка на поверсі */
+export function randomPoint(pl: Place, lvl: number, m = 0.9) {
+  const L = pl.levels[lvl] ?? pl.levels[0]
+  let x = 0, z = 0
+  for (let i = 0; i < 12; i++) {
+    x = L.minX + m + Math.random() * Math.max(0, L.maxX - L.minX - 2 * m)
+    z = L.minZ + m + Math.random() * Math.max(0, L.maxZ - L.minZ - 2 * m)
+    if (lvl > 0 || !pl.boxes.some((b) => inRect(b, x, z, 0.5))) break
+  }
+  return { x, z }
+}
+
+/** усе, що тваринка знає про своє місце; підмінюється при переселенні */
+export interface Env {
+  view: Place
+  foods: FoodDrop[]
+  ballPos: THREE.Vector3 | null
+  /** інші тваринки в цій клітці */
+  mates: () => Brain[]
+  /** тіснота клітки: 0 — нормально */
+  crowd: () => number
+  /** у клітці чужий вид */
+  mixed?: () => boolean
 }
 
 export interface BrainHooks {
-  ate(id: FoodId, fromHand: boolean): void
-  takeFood(drop: FoodDrop): void
-  poop(x: number, z: number): void
+  ate(b: Brain, id: FoodId, fromHand: boolean): void
+  takeFood(b: Brain, drop: FoodDrop): void
+  poop(b: Brain, x: number, z: number): void
   say(msg: string): void
+  /** двоє зустрілися: що з цього вийде (стосунки вже змінено) */
+  meet(a: Brain, b: Brain): Meeting
+  /** зустріч скінчилася */
+  parted(a: Brain, b: Brain, kind: Meeting): void
 }
 
 type Kind =
   | 'idle' | 'wander' | 'groom' | 'eat' | 'eatHand' | 'drink' | 'hay' | 'sleep'
-  | 'poop' | 'wheel' | 'tunnel' | 'chew' | 'ball' | 'beg' | 'approach'
+  | 'poop' | 'wheel' | 'tunnel' | 'chew' | 'gnaw' | 'ball' | 'beg' | 'approach'
   | 'flee' | 'hide' | 'petted' | 'chase'
   | 'held' | 'fall' | 'bath' | 'trick'
+  | 'meet' | 'await' | 'follow' | Meeting
 
 interface Action {
   kind: Kind
@@ -42,9 +145,17 @@ interface Action {
   dur: number
   drop?: FoodDrop
   show?: TrickId | 'confused'
+  partner?: Brain
+  /** на який поверх іти */
+  lvl?: number
+  /** куди дивитися на місці (ґрати клітки) */
+  fx?: number
+  fz?: number
 }
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a)
+const SOCIAL: Kind[] = ['meet', 'await', 'sniff', 'cuddle', 'spar', 'mate']
+const MEET_DUR: Record<Meeting, number> = { sniff: 1.8, cuddle: 6, spar: 4.5, mate: 4.5 }
 
 export class Brain {
   x = 0
@@ -54,27 +165,88 @@ export class Brain {
   speed = 0
   fear = 0
   act: Action = { kind: 'idle', phase: 'do', t: 0, tx: 0, tz: 0, dur: 1.5 }
+  /** коли тримають у руці — над яким місцем зараз */
+  heldOver: Place | null = null
+  /** поточний поверх */
+  lvl = 0
+  /** нахил тіла на драбинці */
+  pitch = 0
+  /** секунди на вигулі */
+  roamT = 0
+  /** коли знову можна підказати, що гризе клітку */
+  private gnawSaid = 0
+  private climb: { r: Ramp; up: boolean; k: number } | null = null
+  /** прохід крізь двері: куди йти після дверей */
+  private passTo: { x: number; z: number } | null = null
   private trustPenaltyCd = 0
   private vy = 0
+  /** щоб не чіплятися до сусідів щосекунди */
+  private socialCd = rand(4, 10)
 
   constructor(
-    private s: Save,
-    private eq: Equipment,
-    private foods: FoodDrop[],
-    private ballPos: THREE.Vector3,
+    public p: Pet,
+    public env: Env,
     private hooks: BrainHooks,
-  ) {}
+  ) {
+    const pt = randomPoint(env.view, 0, 1.2)
+    this.x = pt.x
+    this.z = pt.z
+  }
+
+  private get place() {
+    return this.env.view
+  }
+
+  /** висота поверхні під лапами */
+  get base() {
+    const L = this.place.levels
+    if (this.climb) {
+      const { r, up, k } = this.climb
+      const a = up ? r.lo : r.hi, b = up ? r.hi : r.lo
+      return THREE.MathUtils.lerp(L[a.lvl].y, L[b.lvl].y, k)
+    }
+    return L[this.lvl]?.y ?? 0
+  }
+
+  get climbing() {
+    return !!this.climb
+  }
+
+  private get rect(): Rect {
+    return this.place.levels[this.lvl] ?? this.place.levels[0]
+  }
+
+  private get c() {
+    return this.env.view.cage
+  }
+
+  private get spots() {
+    return this.env.view.spots
+  }
 
   private has(id: ItemId) {
-    return this.s.owned.includes(id)
+    return this.c.owned.includes(id)
   }
 
   get asleep() {
     return this.act.kind === 'sleep' && this.act.phase === 'do'
   }
 
+  /** від центру до кінчика носа: для зустрічей ніс до носа */
+  get reach() {
+    return SPECIES[this.p.species].reach * (0.4 + 0.6 * growth(this.p)) * this.p.look.size
+  }
+
+  /** радіус для розштовхування */
+  get radius() {
+    return SPECIES[this.p.species].radius * (0.4 + 0.6 * growth(this.p)) * this.p.look.size
+  }
+
   emotion() {
-    return emotionOf(this.s, { fear: this.fear, asleep: this.asleep, petted: this.act.kind === 'petted' })
+    return emotionOf(this.p, this.c, {
+      fear: this.fear, asleep: this.asleep, petted: this.act.kind === 'petted', crowd: this.env.crowd(),
+      mixed: this.env.mixed?.(), roamT: this.place.roam ? this.roamT : undefined,
+    })
   }
 
   /** назва анімації для моделі */
@@ -84,21 +256,35 @@ export class Brain {
     if (a.kind === 'hay') return 'eat'
     if (a.kind === 'trick') return a.show!
     if (a.kind === 'fall') return 'held'
-    if (a.kind === 'hide' || a.kind === 'approach') return 'idle'
+    if (a.kind === 'hide' || a.kind === 'approach' || a.kind === 'await' || a.kind === 'follow' || a.kind === 'meet') return 'idle'
+    if (a.kind === 'sniff') return 'eatHand'
     return a.kind
+  }
+
+  /** партнер по зустрічі, якщо вона ще триває з обох боків */
+  get partner(): Brain | undefined {
+    const p = this.act.partner
+    return p && p.act.partner === this ? p : undefined
   }
 
   private start(kind: Kind, o: Partial<Action> = {}) {
     if (this.act.kind === 'wheel' && this.act.phase === 'do') {
-      this.z = SPOTS.wheel.z + 1.4
+      this.z = this.spots.wheel.z + 1.4
     }
+    const was = this.act
     this.y = 0
-    this.act = { kind, phase: 'go', t: 0, tx: this.x, tz: this.z, dur: 2, ...o }
+    this.passTo = null
+    this.act = { kind, phase: 'go', t: 0, tx: this.x, tz: this.z, dur: 2, lvl: this.climb ? undefined : this.lvl, ...o }
+    if (o.lvl === undefined && (o.tx !== undefined || kind === 'wander')) this.act.lvl = 0
+    // кинули зустріч на півдорозі — партнер теж її кидає
+    if (was.partner && was.partner !== this.act.partner && was.partner.act.partner === this) {
+      was.partner.decide()
+    }
   }
 
   /** чи вільна тваринка виконати команду */
   get free() {
-    return ['idle', 'wander', 'groom', 'beg', 'approach'].includes(this.act.kind) && this.fear < 40
+    return ['idle', 'wander', 'groom', 'beg', 'approach', 'follow'].includes(this.act.kind) && this.fear < 40
   }
 
   performTrick(show: TrickId | 'confused') {
@@ -108,19 +294,34 @@ export class Brain {
   private nearestFood() {
     let best: FoodDrop | undefined
     let bd = Infinity
-    for (const f of this.foods) {
+    for (const f of this.env.foods) {
       const d = Math.hypot(f.x - this.x, f.z - this.z)
       if (d < bd) { bd = d; best = f }
     }
     return best
   }
 
-  private decide() {
-    const st = this.s.stats
-    const tr = this.s.traits
-    const sick = isSick(this.s)
+  /** колесо й тунель — по одному */
+  private taken(kind: Kind) {
+    return this.env.mates().some((m) => m.act.kind === kind)
+  }
+
+  private mom() {
+    return this.p.parents ? this.env.mates().find((m) => m.p.id === this.p.parents![0]) : undefined
+  }
+
+  /** сусід, до якого можна підійти познайомитися */
+  private sociable() {
+    return this.env.mates().filter((m) => m.free && m.act.kind !== 'follow' && m.y === 0 && !m.climb && m.lvl === this.lvl && !this.climb)
+  }
+
+  decide() {
+    const st = this.p.stats
+    const tr = this.p.traits
+    const sick = isSick(this.p)
     const active = sick ? 0.1 : 1
     const vig = st.energy / 100
+    if (this.place.roam) return this.decideRoam()
     const opts: [Kind, number][] = [
       ['idle', 40],
       ['wander', (30 + tr.curiosity * 0.7) * active],
@@ -129,14 +330,26 @@ export class Brain {
     const food = this.nearestFood()
     if (food && st.satiety < 92) opts.push(['eat', (105 - st.satiety) * (1.5 + tr.gluttony / 50)])
     if (!food && st.satiety < 40) opts.push(['beg', 25 + tr.gluttony])
-    if (this.has('hayrack') && this.s.hay > 5 && st.satiety < 75) opts.push(['hay', (85 - st.satiety) * 2])
-    if (this.s.water > 2 && st.hydration < 70) opts.push(['drink', (80 - st.hydration) * 3])
+    if (this.has('hayrack') && this.c.hay > 5 && st.satiety < 75) opts.push(['hay', (85 - st.satiety) * 2])
+    if (this.c.water > 2 && st.hydration < 70) opts.push(['drink', (80 - st.hydration) * 3])
     if (st.energy < 55) opts.push(['sleep', (60 - st.energy) * 4])
-    if (this.has('wheel')) opts.push(['wheel', tr.playfulness * 1.6 * vig * active])
-    if (this.has('tunnel')) opts.push(['tunnel', (tr.curiosity + tr.playfulness) * 0.55 * vig * active])
+    if (this.has('wheel') && !this.taken('wheel')) opts.push(['wheel', tr.playfulness * 1.6 * vig * active])
+    if (this.has('tunnel') && !this.taken('tunnel')) opts.push(['tunnel', (tr.curiosity + tr.playfulness) * 0.55 * vig * active])
     if (this.has('ball')) opts.push(['ball', tr.playfulness * 0.9 * vig * active])
     if (this.has('chew')) opts.push(['chew', 30 * active])
+    // хом'як гризе ґрати, коли нудно, тісно чи нема на чому вибігатися
+    if (this.p.species === 'hamster') {
+      const bored = Math.max(0, 50 - st.fun) * 1.2
+      const cramped = this.env.crowd() * 35
+      const noWheel = this.has('wheel') ? 0 : 10
+      opts.push(['gnaw', (3 + bored + cramped + noWheel) * active * (0.4 + vig)])
+    }
     if (st.trust > 55) opts.push(['approach', tr.curiosity * 0.6 * active])
+    if (this.socialCd <= 0 && this.sociable().length) {
+      opts.push(['meet', (25 + tr.curiosity * 0.3 + tr.affection * 0.3) * active * (0.5 + vig)])
+    }
+    // малюк тримається мами
+    if (this.mom() && growth(this.p) < 0.6) opts.push(['follow', 70 * (1 - growth(this.p))])
 
     let kind: Kind = 'idle'
     if (st.energy < 10) kind = 'sleep'
@@ -150,82 +363,192 @@ export class Brain {
     this.begin(kind, food)
   }
 
-  private begin(kind: Kind, food?: FoodDrop) {
-    const W = CAGE.halfW - 1, D = CAGE.halfD - 0.9
+  /** на вигулі: досліджує кімнати, ховається, щоб поспати */
+  private decideRoam() {
+    const st = this.p.stats, tr = this.p.traits
+    const food = this.nearestFood()
+    const tired = homesick(this.p, this.roamT)
+    const opts: [string, number][] = [
+      ['idle', tired ? 50 : 20],
+      ['wander', 35 + tr.curiosity * 0.4],
+      ['poi', tired ? 10 : 40 + tr.curiosity * 0.4],
+      ['groom', 10],
+    ]
+    if (food && st.satiety < 92) opts.push(['eat', 200])
+    if (st.energy < 40) opts.push(['sleep', (50 - st.energy) * 4])
+    if (this.socialCd <= 0 && this.sociable().length) opts.push(['meet', 25])
+    let r = Math.random() * opts.reduce((n, o) => n + o[1], 0)
+    let kind = 'idle'
+    for (const [k, w] of opts) if ((r -= w) <= 0) { kind = k; break }
+    const pois = this.place.pois
+    if (kind === 'poi' && pois.length) {
+      const p = pois[Math.floor(Math.random() * pois.length)]
+      return this.start('wander', { tx: p.x + rand(-1, 1), tz: p.z + rand(-1, 1) })
+    }
+    if (kind === 'sleep') {
+      const hides = pois.filter((p) => p.hide)
+      const p = hides[Math.floor(Math.random() * hides.length)]
+      if (p) return this.start('sleep', { tx: p.x, tz: p.z })
+    }
+    if (kind === 'wander') {
+      // переважно — недалеко, іноді — в іншу кімнату
+      if (Math.random() < 0.7) {
+        const a = Math.random() * Math.PI * 2, d = rand(3, 9)
+        const L = this.place.levels[0]
+        return this.start('wander', {
+          tx: THREE.MathUtils.clamp(this.x + Math.cos(a) * d, L.minX + 1, L.maxX - 1),
+          tz: THREE.MathUtils.clamp(this.z + Math.sin(a) * d, L.minZ + 1, L.maxZ - 1),
+        })
+      }
+    }
+    this.begin(kind as Kind, food)
+  }
+
+  /** для сцен розробки: одразу почати дію */
+  force(kind: string) {
+    this.begin(kind as Kind)
+  }
+
+  private begin(kind: Kind, food?: FoodDrop): void {
+    const L0 = this.place.levels[0]
+    const S = this.spots
+    const front = L0.maxZ - 0.4
+    const top = this.place.levels.length - 1
     switch (kind) {
       case 'idle': return this.start('idle', { phase: 'do', dur: rand(1.5, 4.5) })
       case 'groom': return this.start('groom', { phase: 'do', dur: rand(2, 4) })
-      case 'wander': return this.start('wander', { tx: rand(-W, W), tz: rand(-D + 0.8, D) })
+      case 'wander': {
+        // лазуни частенько вибираються нагору
+        const lvl = top && SPECIES[this.p.species].climber && Math.random() < 0.45 ? 1 + Math.floor(Math.random() * top) : 0
+        const pt = randomPoint(this.place, lvl)
+        return this.start('wander', { tx: pt.x, tz: pt.z, lvl })
+      }
       case 'eat': return this.start('eat', { drop: food, tx: food!.x, tz: food!.z, dur: 2.4 })
-      case 'beg': return this.start('beg', { tx: rand(-2, 2), tz: D, dur: rand(3, 5) })
-      case 'hay': return this.start('hay', { tx: SPOTS.hayrack.x, tz: SPOTS.hayrack.z + 1.35, dur: 4 })
+      case 'beg': return this.start('beg', { tx: rand(-2, 2), tz: front, dur: rand(3, 5) })
+      case 'hay': return this.start('hay', { tx: S.hayrack.x + rand(-0.6, 0.6), tz: S.hayrack.z + 1.35, dur: 4 })
       case 'drink': {
-        const x = this.has('bottle') ? -4.6 : SPOTS.water.x + 1.1
-        return this.start('drink', { tx: x, tz: SPOTS.water.z, dur: 3 })
+        const x = this.has('bottle') ? L0.minX + 0.8 : S.water.x + 1.1
+        return this.start('drink', { tx: x, tz: S.water.z + rand(-0.3, 0.3), dur: 3 })
       }
       case 'sleep':
+        // шиншили й хом'яки люблять спати високо
+        if (top && SPECIES[this.p.species].climber && Math.random() < 0.35) {
+          const L = this.place.levels[top]
+          return this.start('sleep', { tx: rand(L.minX + 0.6, L.maxX - 0.6), tz: L.minZ + 0.6, lvl: top })
+        }
         return this.has('house')
-          ? this.start('sleep', { tx: SPOTS.house.x, tz: SPOTS.house.z + 0.1 })
-          : this.start('sleep', { tx: W, tz: -D + 0.5 })
-      case 'wheel': return this.start('wheel', { tx: SPOTS.wheel.x, tz: SPOTS.wheel.z + 1.35, dur: rand(6, 14) })
+          ? this.start('sleep', { tx: S.house.x + rand(-0.2, 0.2), tz: S.house.z - 0.1 })
+          : this.start('sleep', { tx: L0.maxX - rand(0.5, 2), tz: L0.minZ + 0.2 })
+      case 'wheel': return this.start('wheel', { tx: S.wheel.x, tz: S.wheel.z + 1.35, dur: rand(6, 14) })
       case 'tunnel': {
-        const side = this.x < SPOTS.tunnel.x ? -1 : 1
-        return this.start('tunnel', { tx: SPOTS.tunnel.x + side * 2, tz: SPOTS.tunnel.z })
+        const side = this.x < S.tunnel.x ? -1 : 1
+        return this.start('tunnel', { tx: S.tunnel.x + side * 2, tz: S.tunnel.z })
       }
-      case 'chew': return this.start('chew', { tx: SPOTS.chew.x, tz: SPOTS.chew.z + 1.15, dur: rand(3, 6) })
+      case 'chew': return this.start('chew', { tx: S.chew.x, tz: S.chew.z + 1.15, dur: rand(3, 6) })
+      case 'gnaw': {
+        // до ґрат: спереду чи збоку, обличчям назовні; місце не загороджене хатинкою чи мисками
+        const free = (x: number, z: number) => !this.place.boxes.some((b) => inRect(b, x, z, 0.9)) &&
+          !this.place.eq.obstacles.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + 0.9)
+        for (let i = 0; i < 12; i++) {
+          const side = Math.floor(Math.random() * 3)
+          const x = side === 0 ? rand(L0.minX + 1, L0.maxX - 1) : side === 1 ? L0.minX : L0.maxX
+          const z = side === 0 ? L0.maxZ : rand(L0.minZ + 1, L0.maxZ - 1)
+          if (!free(x, z)) continue
+          const fx = side === 0 ? x : x + (side === 1 ? -5 : 5), fz = side === 0 ? z + 5 : z
+          return this.start('gnaw', { tx: x, tz: z, fx, fz, dur: rand(3, 6) })
+        }
+        return this.begin('idle')
+      }
       case 'ball': return this.start('ball', { dur: rand(5, 9) })
-      case 'approach': return this.start('approach', { tx: rand(-2, 2), tz: D, dur: rand(2, 4) })
+      case 'approach': return this.start('approach', { tx: rand(-2, 2), tz: front, dur: rand(2, 4) })
+      case 'follow': return this.start('follow', { dur: rand(4, 8) })
+      case 'meet': {
+        const cands = this.sociable()
+        const other = cands[Math.floor(Math.random() * cands.length)]
+        this.socialCd = rand(12, 25)
+        if (!other) return this.begin('idle')
+        other.socialCd = rand(8, 16)
+        other.start('await', { phase: 'do', dur: 10, partner: this })
+        return this.start('meet', { partner: other, dur: 10 })
+      }
     }
   }
 
   private flee(h: HandInfo) {
     if (this.trustPenaltyCd <= 0) {
-      this.s.stats.trust = clamp(this.s.stats.trust - 3)
+      this.p.stats.trust = clamp(this.p.stats.trust - 3)
       this.trustPenaltyCd = 8
-      this.hooks.say(`${this.s.name}: переляк! Рухай рукою повільніше.`)
+      this.hooks.say(`${this.p.name}: переляк! Рухай рукою повільніше.`)
     }
-    if (this.has('house')) return this.start('flee', { tx: SPOTS.house.x, tz: SPOTS.house.z + 0.1 })
+    if (this.has('house')) return this.start('flee', { tx: this.spots.house.x, tz: this.spots.house.z - 0.1 })
+    const hides = this.place.pois.filter((p) => p.hide)
+    if (hides.length) {
+      const p = hides.reduce((a, b) => (Math.hypot(a.x - this.x, a.z - this.z) < Math.hypot(b.x - this.x, b.z - this.z) ? a : b))
+      return this.start('flee', { tx: p.x, tz: p.z })
+    }
+    const r = this.rect
     this.start('flee', {
-      tx: (h.x > 0 ? -1 : 1) * (CAGE.halfW - 0.8),
-      tz: (h.z > 0 ? -1 : 1) * (CAGE.halfD - 0.8),
+      tx: h.x > this.x ? r.minX + 0.3 : r.maxX - 0.3,
+      tz: h.z > this.z ? r.minZ + 0.3 : r.maxZ - 0.3,
+      lvl: this.lvl,
     })
   }
 
   private updateFear(dt: number, h: HandInfo) {
-    const st = this.s.stats
+    const st = this.p.stats
     const d = Math.hypot(h.x - this.x, h.z - this.z)
     let gain = 0
     const handled = this.act.kind === 'held' || this.act.kind === 'fall' || this.act.kind === 'bath'
     if (h.inside && h.tool !== 'feather' && !handled && d < 3.2) {
-      const shy = (1.15 - this.s.traits.bravery / 100) * (1.1 - st.trust / 100)
+      const shy = (1.15 - this.p.traits.bravery / 100) * (1.1 - st.trust / 100)
       const near = 1 - d / 3.2
       gain = Math.min(Math.max(0, h.speed - 3.5), 25) * 9 * near * shy
       if (st.trust < 25 && d < 1.8 && !this.asleep) gain += 30 * shy
     }
     this.fear = clamp(this.fear + (gain - 16) * dt)
     this.trustPenaltyCd -= dt
+    this.gnawSaid -= dt
+  }
+
+  /** точка поруч із партнером, ніс до носа */
+  private meetPoint(o: Brain, extra = 0) {
+    let dx = this.x - o.x, dz = this.z - o.z
+    const d = Math.hypot(dx, dz) || 1
+    dx /= d
+    dz /= d
+    const sep = this.reach + o.reach - 0.15 + extra
+    const r = this.place.levels[o.lvl] ?? this.rect
+    return {
+      x: THREE.MathUtils.clamp(o.x + dx * sep, r.minX, r.maxX),
+      z: THREE.MathUtils.clamp(o.z + dz * sep, r.minZ, r.maxZ),
+    }
   }
 
   update(dt: number, h: HandInfo) {
-    const s = this.s, st = s.stats
+    const p = this.p, st = p.stats
+    this.socialCd -= dt
     this.updateFear(dt, h)
+    if (this.place.roam) {
+      this.roamT += dt
+      // нове місце — цікаво, але без води й нірки довго не нагуляєшся
+      st.fun = clamp(st.fun + (homesick(p, this.roamT) ? -0.3 : 1.2) * dt)
+    }
     let a = this.act
     a.t += dt
     const k = a.kind
     const handDist = Math.hypot(h.x - this.x, h.z - this.z)
     const busy = k === 'poop' || k === 'flee' || k === 'hide' ||
-      k === 'held' || k === 'fall' || k === 'bath' || k === 'trick'
+      k === 'held' || k === 'fall' || k === 'bath' || k === 'trick' || k === 'mate' || k === 'spar'
 
     if (h.grab && h.tool === 'carry' && !['held', 'fall', 'flee', 'hide'].includes(k)) {
-      if (st.trust >= 60 && !isSick(s)) {
+      if ((st.trust >= 60 || h.easyGrab) && !isSick(p)) {
         this.start('held', { phase: 'do' })
         this.fear = 0
-        this.move(dt, 0)
         return
       }
-      if (isSick(s)) this.hooks.say(`${s.name} хворіє, краще не чіпати`)
+      if (isSick(p)) this.hooks.say(`${p.name} хворіє, краще не чіпати`)
       else {
-        this.hooks.say(`${s.name} ще не дається на руки. Потрібна довіра від 60`)
+        this.hooks.say(`${p.name} ще не дається на руки. Потрібна довіра від 60`)
         this.fear = 75
       }
     }
@@ -238,9 +561,10 @@ export class Brain {
     // реакції, що перебивають поточну дію
     if (this.fear > 60 && !['flee', 'hide', 'held', 'fall'].includes(k)) {
       this.flee(h)
-    } else if (!busy && st.bowel >= 100 && k !== 'sleep' && k !== 'petted') {
-      if (this.has('litter') && Math.random() < 0.8) {
-        this.start('poop', { tx: SPOTS.litter.x + rand(-0.4, 0.5), tz: SPOTS.litter.z + rand(-0.1, 0.5), dur: 1.8 })
+    } else if (!busy && st.bowel >= 100 && k !== 'sleep' && k !== 'petted' && k !== 'cuddle') {
+      if (this.has('litter') && this.lvl === 0 && !this.climb && Math.random() < 0.8) {
+        const S = this.spots
+        this.start('poop', { tx: S.litter.x + rand(-0.4, 0.5), tz: S.litter.z + rand(-0.1, 0.5), dur: 1.8 })
       } else {
         this.start('poop', { phase: 'do', dur: 1.8 })
       }
@@ -249,20 +573,22 @@ export class Brain {
       const offering = h.tool === 'food' && h.pressed && h.food && h.inside && handDist < 3.6 &&
         (st.trust >= 40 || (st.trust >= 20 && st.satiety < 25)) && st.satiety < 97 && this.fear < 40
       const hunting = h.tool === 'feather' && h.inside && h.speed > 0.8 && handDist < 6 &&
-        !isSick(s) && st.energy > 15 && this.fear < 40 && k !== 'sleep'
+        !isSick(p) && st.energy > 15 && this.fear < 40 && k !== 'sleep'
       if (petting && k !== 'petted' && k !== 'wheel' && k !== 'tunnel') {
         this.start('petted', { phase: 'do', dur: 999 })
       } else if (offering && k !== 'eatHand' && k !== 'wheel' && k !== 'sleep') {
         this.start('eatHand', { dur: 2 })
       } else if (hunting && k !== 'chase' && k !== 'wheel') {
         this.start('chase', { dur: 1.5 })
-      } else if ((k === 'idle' || k === 'wander' || k === 'beg') && st.satiety < 85 && this.foods.length) {
+      } else if ((k === 'idle' || k === 'wander' || k === 'beg' || k === 'follow') && st.satiety < 85 && this.env.foods.length) {
         this.begin('eat', this.nearestFood())
       }
     }
 
     a = this.act
-    let pace = SPECIES[s.species].speed * (isSick(s) ? 0.5 : 1)
+    const baby = 0.55 + 0.45 * growth(p)
+    let pace = SPECIES[p.species].speed * (isSick(p) ? 0.5 : 1) * baby * (p.pregnancy ? 0.8 : 1)
+    const R = this.rect
 
     switch (a.kind) {
       case 'flee':
@@ -274,15 +600,28 @@ export class Brain {
           this.act = { ...a, kind: 'fall', t: 0 }
           break
         }
+        // рука може перенести тваринку деінде: координати руки — у місці під курсором
         const f = 1 - Math.exp(-10 * dt)
-        this.x += (THREE.MathUtils.clamp(h.x, -CAGE.halfW + 0.7, CAGE.halfW - 0.7) - this.x) * f
-        this.z += (THREE.MathUtils.clamp(h.z, -CAGE.halfD + 0.6, CAGE.halfD - 0.6) - this.z) * f
-        this.y += (1.7 - this.y) * f
+        const over = this.heldOver ?? this.place
+        const L0 = over.levels[0]
+        this.climb = null
+        this.lvl = 0
+        this.pitch = 0
+        this.x += (THREE.MathUtils.clamp(h.x, L0.minX, L0.maxX) - this.x) * f
+        this.z += (THREE.MathUtils.clamp(h.z, L0.minZ, L0.maxZ) - this.z) * f
+        // над полицею тримаємо вище
+        const under = over.levels[levelAt(over, this.x, this.z)].y
+        this.y += (under + 1.7 - this.y) * f
         st.fun = clamp(st.fun + 2.5 * dt)
         st.trust = clamp(st.trust + 0.25 * dt)
         break
       }
       case 'fall':
+        if (a.t === dt && this.y > 0 && this.lvl === 0) {
+          // відпустили: падає на найвищу поверхню під собою
+          this.lvl = levelAt(this.place, this.x, this.z)
+          this.y = Math.max(0, this.y - this.place.levels[this.lvl].y)
+        }
         this.vy -= 14 * dt
         this.y = Math.max(0, this.y + this.vy * dt)
         if (this.y === 0) this.decide()
@@ -300,28 +639,88 @@ export class Brain {
         if (h.tool === 'feather' && h.inside && h.speed > 0.8) a.dur = a.t + 1.2
         a.tx = h.x
         a.tz = h.z
-        a.phase = handDist < 0.9 ? 'do' : 'go'
+        a.lvl = 0
+        a.phase = handDist < 0.9 && this.lvl === 0 ? 'do' : 'go'
         st.fun = clamp(st.fun + 4 * dt)
         st.energy = clamp(st.energy - 0.8 * dt)
         st.trust = clamp(st.trust + 0.15 * dt)
         if (a.t > a.dur || st.energy < 8) this.decide()
         break
       case 'ball':
-        a.tx = this.ballPos.x
-        a.tz = this.ballPos.z
+        if (!this.env.ballPos) { this.decide(); break }
+        a.tx = this.env.ballPos.x
+        a.tz = this.env.ballPos.z
+        a.lvl = 0
         st.fun = clamp(st.fun + 2.5 * dt)
         st.energy = clamp(st.energy - 0.4 * dt)
         if (a.t > a.dur) this.decide()
         break
+      case 'follow': {
+        const mom = this.mom()
+        if (!mom || a.t > a.dur) { this.decide(); break }
+        const pt = this.meetPoint(mom, 0.3)
+        a.tx = pt.x
+        a.tz = pt.z
+        a.lvl = mom.climb ? this.lvl : mom.lvl
+        if (Math.hypot(pt.x - this.x, pt.z - this.z) < 0.4 && this.lvl === mom.lvl) { a.phase = 'do'; this.face(mom.x, mom.z, dt) } else a.phase = 'go'
+        st.fun = clamp(st.fun + 1 * dt)
+        break
+      }
+      case 'meet': {
+        const o = this.partner
+        if (!o) { this.decide(); break }
+        const pt = this.meetPoint(o)
+        a.tx = pt.x
+        a.tz = pt.z
+        a.lvl = o.lvl
+        o.face(this.x, this.z, dt)
+        if (a.phase === 'do' || a.t > 8) {
+          if (Math.hypot(pt.x - this.x, pt.z - this.z) > 1 || this.lvl !== o.lvl) { this.decide(); break }
+          this.startMeeting(o, this.hooks.meet(this, o))
+        }
+        break
+      }
+      case 'await':
+        if (!this.partner || a.t > a.dur) this.decide()
+        break
+      case 'sniff':
+      case 'cuddle':
+      case 'spar':
+      case 'mate': {
+        const o = this.partner
+        if (!o) { this.decide(); break }
+        this.face(o.x, o.z, dt)
+        if (a.kind === 'cuddle') {
+          st.fun = clamp(st.fun + 3 * dt)
+        } else if (a.kind === 'spar') {
+          st.energy = clamp(st.energy - 1.5 * dt)
+          // підстрибує, як боксер на рингу
+          const side = Math.sin(a.t * 9 + (p.id % 2) * Math.PI) * 0.6 * dt
+          this.x = THREE.MathUtils.clamp(this.x + Math.cos(this.heading) * side, R.minX, R.maxX)
+          this.z = THREE.MathUtils.clamp(this.z - Math.sin(this.heading) * side, R.minZ, R.maxZ)
+        } else if (a.kind === 'mate') {
+          st.fun = clamp(st.fun + 2 * dt)
+        }
+        if (a.t > a.dur) {
+          // хто першим дочекався кінця, той і завершує зустріч за обох
+          this.hooks.parted(this, o, a.kind)
+          this.act.partner = undefined
+          o.act.partner = undefined
+          this.decide()
+          o.decide()
+        }
+        break
+      }
       case 'eatHand': {
         if (!(h.tool === 'food' && h.pressed && h.food)) { this.decide(); break }
         a.tx = h.x
         a.tz = h.z
-        if (handDist < 1.05) {
+        a.lvl = 0
+        if (handDist < 1.05 && this.lvl === 0 && !this.climb) {
           if (a.phase === 'go') { a.phase = 'do'; a.t = 0 }
           this.face(h.x, h.z, dt)
           if (a.t > a.dur) {
-            this.hooks.ate(h.food, true)
+            this.hooks.ate(this, h.food, true)
             this.decide()
           }
         } else a.phase = 'go'
@@ -329,7 +728,7 @@ export class Brain {
       }
       case 'petted': {
         if (!(h.tool === 'hand' && h.pressed && h.overPet)) { this.decide(); break }
-        const aff = 0.4 + s.traits.affection / 100
+        const aff = 0.4 + p.traits.affection / 100
         if (h.speed > 0.3 && h.speed < 7) {
           st.fun = clamp(st.fun + 4 * aff * dt)
           st.trust = clamp(st.trust + 0.7 * aff * dt)
@@ -340,38 +739,38 @@ export class Brain {
         if (a.phase === 'do' && st.energy >= 98) this.decide()
         break
       case 'eat':
-        if (a.drop && !this.foods.includes(a.drop)) { this.decide(); break }
+        if (a.drop && !this.env.foods.includes(a.drop)) { this.decide(); break }
         if (a.phase === 'do' && a.t > a.dur) {
-          const d = a.drop!
-          this.hooks.takeFood(d)
-          this.hooks.ate(d.id, false)
+          const drop = a.drop!
+          this.hooks.takeFood(this, drop)
+          this.hooks.ate(this, drop.id, false)
           this.decide()
         }
         break
       case 'drink':
         if (a.phase === 'do') {
-          if (s.water > 0) {
+          if (this.c.water > 0) {
             st.hydration = clamp(st.hydration + 24 * dt)
-            s.water = clamp(s.water - (this.has('bottle') ? 4 : 12) * dt)
+            this.c.water = clamp(this.c.water - (this.has('bottle') ? 4 : 12) * dt * baby)
           }
-          if (a.t > a.dur || s.water <= 0) this.decide()
+          if (a.t > a.dur || this.c.water <= 0) this.decide()
         }
         break
       case 'hay':
         if (a.phase === 'do') {
           st.satiety = clamp(st.satiety + 7 * dt)
           st.bowel = clamp(st.bowel + 4 * dt)
-          s.hay = clamp(s.hay - 5 * dt)
-          if (a.t > a.dur || s.hay <= 0) this.decide()
+          this.c.hay = clamp(this.c.hay - 5 * dt * baby)
+          if (a.t > a.dur || this.c.hay <= 0) this.decide()
         }
         break
       case 'wheel':
         if (a.phase === 'do') {
-          this.x = SPOTS.wheel.x
-          this.z = SPOTS.wheel.z
+          this.x = this.spots.wheel.x
+          this.z = this.spots.wheel.z
           this.y = 0.22
           this.heading = Math.PI / 2
-          if (this.eq.wheelRotor) this.eq.wheelRotor.rotation.z -= 5 * dt
+          if (this.env.view.eq.wheelRotor) this.env.view.eq.wheelRotor.rotation.z -= 5 * dt
           st.fun = clamp(st.fun + 4.5 * dt)
           st.energy = clamp(st.energy - 1.2 * dt)
           if (a.t > a.dur || st.energy < 10) this.decide()
@@ -381,8 +780,8 @@ export class Brain {
         if (a.phase === 'do') {
           if (a.dur !== -1) {
             // дійшли до входу — тепер біжимо наскрізь
-            const out = this.x < SPOTS.tunnel.x ? 2.3 : -2.3
-            this.act = { ...a, phase: 'go', t: 0, dur: -1, tx: SPOTS.tunnel.x + out }
+            const out = this.x < this.spots.tunnel.x ? 2.3 : -2.3
+            this.act = { ...a, phase: 'go', t: 0, dur: -1, tx: this.spots.tunnel.x + out }
           } else {
             st.fun = clamp(st.fun + 16)
             this.decide()
@@ -392,8 +791,9 @@ export class Brain {
       case 'poop':
         if (a.phase === 'do' && a.t > a.dur) {
           st.bowel = 0
-          if (s.poops.length < MAX_POOPS) {
-            this.hooks.poop(this.x - Math.sin(this.heading) * 0.95, this.z - Math.cos(this.heading) * 0.95)
+          if (this.c.poops.length < MAX_POOPS) {
+            const s = isAdult(p) ? 0.95 : 0.55
+            this.hooks.poop(this, this.x - Math.sin(this.heading) * s, this.z - Math.cos(this.heading) * s)
           }
           this.decide()
         }
@@ -404,6 +804,19 @@ export class Brain {
           if (a.t > a.dur) this.decide()
         }
         break
+      case 'gnaw':
+        if (a.phase === 'do') {
+          // не дійшов до ґрат — передумав
+          if (Math.hypot(a.tx - this.x, a.tz - this.z) > 1) { this.decide(); break }
+          this.face(a.fx ?? this.x, a.fz ?? this.z, dt)
+          st.fun = clamp(st.fun + 0.8 * dt)
+          if (this.gnawSaid <= 0) {
+            this.gnawSaid = 150
+            this.hooks.say(`🐹 ${this.p.name} гризе клітку — їй нудно або тісно. Допоможуть колесо, гризак, іграшки, вигул чи більша клітка`)
+          }
+          if (a.t > a.dur) this.decide()
+        }
+        break
       case 'hide':
         if (a.t > a.dur && this.fear < 25) this.decide()
         break
@@ -411,41 +824,101 @@ export class Brain {
         if (a.phase === 'do' && a.t > a.dur) this.decide()
     }
 
-    this.move(dt, pace)
+    if (this.act.kind !== 'held') this.move(dt, pace)
   }
 
-  private face(x: number, z: number, dt: number) {
+  /** обоє починають зустріч одночасно й однаково довго */
+  startMeeting(o: Brain, what: Meeting) {
+    const dur = MEET_DUR[what] * rand(0.85, 1.2)
+    this.start(what, { phase: 'do', dur, partner: o })
+    o.start(what, { phase: 'do', dur, partner: this })
+  }
+
+  /** чи бере участь у зустрічі (для розштовхування й ефектів) */
+  get social() {
+    return SOCIAL.includes(this.act.kind) || this.act.kind === 'follow'
+  }
+
+  face(x: number, z: number, dt: number) {
     const want = Math.atan2(x - this.x, z - this.z)
     let diff = want - this.heading
     diff = Math.atan2(Math.sin(diff), Math.cos(diff))
     this.heading += diff * (1 - Math.exp(-10 * dt))
   }
 
+  /** переселили в іншу клітку: забути все, що стосувалося старої */
+  moveTo(env: Env, x: number, z: number) {
+    if (this.act.partner) this.act.partner.decide()
+    this.env = env
+    this.x = x
+    this.z = z
+    this.climb = null
+    this.passTo = null
+    this.pitch = 0
+    if (!env.view.roam) this.roamT = 0
+    this.lvl = 0
+    this.act = { kind: 'fall', phase: 'do', t: 0, tx: x, tz: z, dur: 1 }
+    this.vy = 0
+  }
+
   private move(dt: number, pace: number) {
     const a = this.act
     this.speed = 0
     if (a.phase !== 'go') return
-    const dx = a.tx - this.x, dz = a.tz - this.z
+    if (this.climb) return this.stepClimb(dt, pace)
+    const pl = this.place
+    const tl = Math.min(a.lvl ?? this.lvl, pl.levels.length - 1)
+    let gx = a.tx, gz = a.tz
+    let final = true
+    if (this.lvl !== tl) {
+      // спершу до драбинки
+      const up = this.lvl < tl
+      const r = pl.ramps.find((r) => (up ? r.lo.lvl : r.hi.lvl) === this.lvl)
+      if (!r) { a.lvl = this.lvl; return }
+      const end = up ? r.lo : r.hi
+      if (Math.hypot(end.x - this.x, end.z - this.z) < 0.25) {
+        this.climb = { r, up, k: 0 }
+        return
+      }
+      gx = end.x
+      gz = end.z
+      final = false
+    }
+    if (this.lvl === 0 && pl.zones.length) {
+      // двері хатинки чи кімнати
+      if (this.passTo) {
+        if (Math.hypot(this.passTo.x - this.x, this.passTo.z - this.z) < 0.3) this.passTo = null
+      }
+      if (!this.passTo) {
+        const w = via(pl, this.x, this.z, gx, gz)
+        if (w) {
+          if (Math.hypot(w.x - this.x, w.z - this.z) < 0.3) this.passTo = { x: w.ox, z: w.oz }
+          else { gx = w.x; gz = w.z; final = false }
+        }
+      }
+      if (this.passTo) { gx = this.passTo.x; gz = this.passTo.z; final = false }
+    }
+    const dx = gx - this.x, dz = gz - this.z
     const d = Math.hypot(dx, dz)
-    const arrive = a.kind === 'ball' || a.kind === 'eatHand' || a.kind === 'chase' ? 0 : a.kind === 'eat' ? 0.75 : 0.2
+    const arrive = ['ball', 'eatHand', 'chase', 'meet', 'follow'].includes(a.kind) ? 0.05 : a.kind === 'eat' ? 0.75 : 0.2
     // таймаут — на випадок, якщо ціль недосяжна
-    if (d <= arrive || a.t > 9) {
+    if ((final && d <= arrive) || a.t > (pl.roam ? 40 : 16)) {
       if (a.kind === 'wander') return this.decide()
       if (a.kind === 'flee') return this.start('hide', { phase: 'do', dur: rand(3, 6) })
       a.phase = 'do'
-      a.t = 0
+      if (a.kind !== 'meet') a.t = 0
       return
     }
     if (d < 0.01) return
     const step = Math.min(d, pace * dt)
-    this.face(a.tx, a.tz, dt)
+    this.face(gx, gz, dt)
     this.x += (dx / d) * step
     this.z += (dz / d) * step
     this.speed = pace
 
     const inProp = a.kind === 'wheel' || a.kind === 'tunnel'
-    if (!inProp) {
-      for (const o of this.eq.obstacles) {
+    if (!inProp && this.lvl === 0) {
+      for (const o of pl.eq.obstacles) {
         const ox = this.x - o.x, oz = this.z - o.z
         const od = Math.hypot(ox, oz), min = o.r + 0.35
         if (od < min && od > 0.001) {
@@ -457,8 +930,55 @@ export class Brain {
           this.z += (ox / od) * step * 0.7 * sign
         }
       }
+      this.collideBoxes(step, dx / d, dz / d)
     }
-    this.x = THREE.MathUtils.clamp(this.x, -CAGE.halfW + 0.6, CAGE.halfW - 0.6)
-    this.z = THREE.MathUtils.clamp(this.z, -CAGE.halfD + 0.5, CAGE.halfD - 0.5)
+    this.clampIn()
+  }
+
+  /** тверді стінки: виштовхують і ведуть уздовж, щоб обійти кут */
+  private collideBoxes(step: number, ux: number, uz: number) {
+    const rad = Math.min(0.45, this.radius * 0.6)
+    for (const b of this.place.boxes) {
+      const out = pushOut(b, this.x, this.z, rad)
+      if (!out) continue
+      const nx = out.x - this.x, nz = out.z - this.z
+      this.x = out.x
+      this.z = out.z
+      const nl = Math.hypot(nx, nz) || 1
+      // ковзання вздовж стінки в бік руху
+      const tx = -nz / nl, tz = nx / nl
+      const s = tx * ux + tz * uz >= 0 ? 1 : -1
+      this.x += tx * s * step * 0.6
+      this.z += tz * s * step * 0.6
+    }
+  }
+
+  /** лізе драбинкою: повільніше, тіло нахилене */
+  private stepClimb(dt: number, pace: number) {
+    const c = this.climb!
+    const L = this.place.levels
+    const a = c.up ? c.r.lo : c.r.hi, b = c.up ? c.r.hi : c.r.lo
+    const horiz = Math.hypot(b.x - a.x, b.z - a.z)
+    const rise = L[b.lvl].y - L[a.lvl].y
+    const len = Math.hypot(horiz, rise) || 1
+    c.k = Math.min(1, c.k + (pace * 0.55 * dt) / len)
+    this.x = THREE.MathUtils.lerp(a.x, b.x, c.k)
+    this.z = THREE.MathUtils.lerp(a.z, b.z, c.k)
+    this.face(b.x, b.z, dt * 3)
+    this.pitch = Math.atan2(rise, horiz)
+    this.speed = pace * 0.55
+    if (c.k >= 1) {
+      this.lvl = b.lvl
+      this.climb = null
+      this.pitch = 0
+    }
+  }
+
+  clampIn() {
+    if (this.climb || this.act.kind === 'held') return
+    if (!this.place.levels[this.lvl]) this.lvl = 0
+    const r = this.rect
+    this.x = THREE.MathUtils.clamp(this.x, r.minX, r.maxX)
+    this.z = THREE.MathUtils.clamp(this.z, r.minZ, r.maxZ)
   }
 }

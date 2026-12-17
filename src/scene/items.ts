@@ -1,6 +1,7 @@
 import * as THREE from 'three'
-import { FOODS, SPOTS, type FoodId, type ItemId } from '../config'
-import type { Save } from '../state'
+import { FOODS, SPECIES, type FoodId, type ItemId, type Species, type Spots } from '../config'
+import type { Rect, Zone } from '../brain'
+import type { Cage } from '../state'
 import { at, ball, box, capsule, cyl, mat } from './prims'
 
 export interface Obstacle { x: number; z: number; r: number }
@@ -72,6 +73,10 @@ function bowl(color: number) {
 export class Equipment {
   root = new THREE.Group()
   obstacles: Obstacle[] = []
+  /** тверді стінки (хатинка, тунель) */
+  boxes: Rect[] = []
+  /** хатинка: усередину — лише через дверцята */
+  zones: Zone[] = []
   drinker = new THREE.Group()
   private water!: THREE.Mesh
   private waterFull = 1
@@ -79,15 +84,18 @@ export class Equipment {
   wheelRotor?: THREE.Object3D
   private key = ''
 
-  sync(s: Save) {
-    const key = s.owned.join() + s.species
+  /** hk — розмір хатинки під найбільшого мешканця */
+  sync(c: Cage, SPOTS: Spots, halfW: number, hk = 1) {
+    const key = c.owned.join() + ':' + halfW + ':' + hk
     if (key === this.key) return
     this.key = key
     this.root.clear()
     this.obstacles = []
+    this.boxes = []
+    this.zones = []
     this.drinker = new THREE.Group()
     this.hay = this.wheelRotor = undefined
-    const has = (id: ItemId) => s.owned.includes(id)
+    const has = (id: ItemId) => c.owned.includes(id)
 
     const food = bowl(0xff922b)
     this.root.add(at(food, SPOTS.food.x, 0, SPOTS.food.z))
@@ -103,12 +111,13 @@ export class Equipment {
         at(cyl(glass, 0.35, 0.35, 1.65), 0, 2.0, 0), this.water,
         at(cyl(0xe64980, 0.37, 0.37, 0.2), 0, 2.9, 0), at(nozzle, 0.25, 0.95, 0),
       )
-      this.drinker.position.set(-5.65, 0, SPOTS.water.z)
+      this.drinker.position.set(-halfW + 0.35, 0, SPOTS.water.z)
     } else {
       this.water = cyl(waterMat, 0.53, 0.48, 0.22)
       this.waterFull = 0.22
       this.drinker.add(bowl(0x748ffc), this.water)
       this.drinker.position.set(SPOTS.water.x, 0, SPOTS.water.z)
+      this.obstacles.push({ x: SPOTS.water.x, z: SPOTS.water.z, r: 0.6 })
     }
     this.root.add(this.drinker)
 
@@ -127,7 +136,21 @@ export class Equipment {
         at(box(wood, 1.2, 0.3, 0.1), 0, 1.2, 0.9),
         at(roof, 0, 1.85, 0),
       )
+      g.scale.setScalar(hk)
       this.root.add(at(g, SPOTS.house.x, 0, SPOTS.house.z))
+      // стінки тверді, вхід — лише спереду
+      const hx = SPOTS.house.x, hz = SPOTS.house.z, k = hk
+      const wall = (x0: number, x1: number, z0: number, z1: number) =>
+        this.boxes.push({ minX: hx + x0 * k, maxX: hx + x1 * k, minZ: hz + z0 * k, maxZ: hz + z1 * k })
+      wall(-1.16, 1.16, -0.96, -0.84)
+      wall(-1.16, -1.04, -0.96, 0.96)
+      wall(1.04, 1.16, -0.96, 0.96)
+      wall(-1.16, -0.6, 0.84, 0.96)
+      wall(0.6, 1.16, 0.84, 0.96)
+      this.zones.push({
+        minX: hx - 1.04 * k, maxX: hx + 1.04 * k, minZ: hz - 0.84 * k, maxZ: hz + 0.84 * k,
+        doors: [{ x: hx, z: hz + 0.45 * k, ox: hx, oz: hz + 0.96 * k + 0.6, to: -1 }],
+      })
     }
 
     if (has('wheel')) {
@@ -187,6 +210,11 @@ export class Equipment {
         g.add(at(seg, (i - 2.5) * 0.45, 0.62, 0))
       })
       this.root.add(at(g, SPOTS.tunnel.x, 0, SPOTS.tunnel.z))
+      const { x, z } = SPOTS.tunnel
+      this.boxes.push(
+        { minX: x - 1.35, maxX: x + 1.35, minZ: z + 0.68, maxZ: z + 0.86 },
+        { minX: x - 1.35, maxX: x + 1.35, minZ: z - 0.86, maxZ: z - 0.68 },
+      )
     }
 
     if (has('chew')) {
@@ -203,7 +231,7 @@ export class Equipment {
     }
   }
 
-  update(s: Save) {
+  update(s: Cage) {
     const k = Math.max(0.02, s.water / 100)
     this.water.visible = s.water > 1
     this.water.scale.y = k
@@ -224,9 +252,12 @@ export function ballMesh() {
   return g
 }
 
-export function tubMesh(species: Save['species']) {
+export function tubMesh(species: Species) {
   const g = new THREE.Group()
-  const water = species === 'guinea'
+  g.visible = false
+  // кроликів не купають — розчісують щіткою
+  if (SPECIES[species].bath === 'brush') return g
+  const water = SPECIES[species].bath === 'water'
   const shell = mat(water ? 0xf8f9fa : 0xc77d4a, 0.5)
   shell.side = THREE.DoubleSide
   g.add(at(cyl(shell, 1.3, 1.1, 0.6, true), 0, 0.3, 0))

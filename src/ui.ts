@@ -1,19 +1,27 @@
-import { cookResult, FOODS, INGREDIENTS, ITEMS, RECIPES, SPECIES, type FoodId, type ItemId, type Species } from './config'
+import {
+  CAGE_PRICE, CAGE_STYLES, CAPACITY, cookResult, EXPAND_PRICE, FOODS, INGREDIENTS, itemFits, ITEMS, MAX_CAGES, MAX_PETS,
+  RECIPES, SPECIES, TABLE_STYLES, TIER_PRICE, type FoodId, type ItemId, type Species,
+} from './config'
 import type { Tool } from './scene/hand'
-import { EMOTIONS, mood, TRICKS, trustLabel, type Emotion } from './sim'
-import type { Save, TrickId } from './state'
+import { ACHIEVEMENTS, DAILY, type GoalEvent } from './goals'
+import { describeLook, rollLook, type Look } from './look'
+import {
+  crowding, EMOTIONS, growth, isAdult, mood, pregnancyProgress, TRICKS, trustLabel, type Emotion,
+} from './sim'
+import { getRel, mateBlocker, relKey, relLabel } from './social'
+import { cageBlocker, cageById, canPay, pay, petById, type Pet, type Save, type Sex, type TrickId } from './state'
 import { sound } from './sound'
 
 const TOOLS: { id: Tool; icon: string; name: string; hint: string }[] = [
-  { id: 'hand', icon: '✋', name: 'Рука', hint: 'Затисни і повільно водь по тваринці, щоб погладити' },
+  { id: 'hand', icon: '✋', name: 'Рука', hint: 'Затисни і повільно водь по тваринці, щоб погладити. Клік — вибрати тваринку' },
   { id: 'food', icon: '🥕', name: 'Їжа', hint: 'Клік — покласти їжу. Затримай біля тваринки — погодувати з руки (треба довіра)' },
   { id: 'scoop', icon: '🧹', name: 'Совок', hint: 'Клік по какульці — прибрати. Затисни і водь — почистити підстилку' },
   { id: 'water', icon: '💧', name: 'Глечик', hint: 'Затисни над поїлкою, щоб налити води' },
-  { id: 'feather', icon: '🪶', name: "Пір'їнка", hint: "Води пір'їнкою над підлогою — тваринка полюватиме" },
+  { id: 'feather', icon: '🪶', name: "Пір'їнка", hint: "Води пір'їнкою над підлогою — тваринки полюватимуть" },
   { id: 'medicine', icon: '💊', name: 'Ліки', hint: 'Клік по хворій тваринці. Одна доза — 15 монет' },
-  { id: 'carry', icon: '🫳', name: 'На руки', hint: 'Затисни на тваринці, щоб підняти, відпусти — щоб поставити (довіра від 60)' },
+  { id: 'carry', icon: '🫳', name: 'На руки', hint: 'Затисни на тваринці, щоб підняти (довіра від 60). Відпусти над іншою кліткою — переселиш, над підлогою — випустиш на вигул' },
   { id: 'bath', icon: '🛁', name: 'Купання', hint: '' },
-  { id: 'trick', icon: '🎓', name: 'Трюки', hint: 'Вибери команду. За вдалий трюк — ласощі та монети (довіра від 40)' },
+  { id: 'trick', icon: '🎓', name: 'Трюки', hint: 'Вибери команду для вибраної тваринки. За вдалий трюк — ласощі та монети (довіра від 40)' },
 ]
 
 const BARS = [
@@ -21,7 +29,6 @@ const BARS = [
   ['hydration', '💧', 'Вода'],
   ['energy', '⚡', 'Енергія'],
   ['fun', '🎈', 'Веселощі'],
-  ['clean', '✨', 'Чистота'],
   ['health', '❤️', "Здоров'я"],
   ['fur', '🫧', 'Шерсть'],
   ['trust', '🤝', 'Довіра'],
@@ -37,8 +44,25 @@ const TRAITS = [
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector<T>(sel)!
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`
 
-export function startScreen(onStart: (species: Species, name: string) => void) {
+export const sexIcon = (s: Sex) => (s === 'f' ? '♀' : '♂')
+export const petIcon = (p: Pet) => (isAdult(p) ? SPECIES[p.species].icon : '🍼')
+
+const BATH_HINT = {
+  sand: 'Затисни і три тваринку — піщана ванна (водою їх мити не можна)',
+  water: 'Затисни і три тваринку — тепла водяна ванна',
+  brush: 'Затисни і розчісуй кролика щіткою (кроликів не купають)',
+}
+
+/** кольорові кружечки окрасу */
+const swatches = (l: Look) =>
+  `<span class="swatches">${[l.main, l.second, l.light].map((c) => `<i style="background:${hex(c)}"></i>`).join('')}</span>`
+
+export function startScreen(
+  onStart: (species: Species, name: string, look: Look, sex: Sex) => void,
+  onPreview: (species: Species, look: Look) => void,
+) {
   const root = $('#start')
   root.hidden = false
   root.innerHTML = `
@@ -53,53 +77,108 @@ export function startScreen(onStart: (species: Species, name: string) => void) {
             <small>${SPECIES[id].blurb}</small>
           </button>`).join('')}
       </div>
+      <div class="look-row">
+        <small id="look-desc"></small>
+        <button id="reroll" title="Інший окрас і шерсть">🎲 Інший вигляд</button>
+      </div>
+      <div class="sex-row">
+        <button data-sex="f" class="on">♀ Дівчинка</button>
+        <button data-sex="m">♂ Хлопчик</button>
+      </div>
       <input id="pet-name" maxlength="20" placeholder="Як назвемо?" />
       <button id="go" class="primary">Оселити</button>
     </div>`
   let species: Species = 'hamster'
+  let sex: Sex = 'f'
+  let look = rollLook(species)
+  const reroll = () => {
+    look = rollLook(species)
+    $('#look-desc').textContent = describeLook(look)
+    onPreview(species, look)
+  }
   root.querySelectorAll<HTMLElement>('[data-species]').forEach((b) => {
     b.onclick = () => {
       species = b.dataset.species as Species
       root.querySelectorAll('[data-species]').forEach((x) => x.classList.toggle('on', x === b))
+      reroll()
     }
   })
+  root.querySelectorAll<HTMLElement>('[data-sex]').forEach((b) => {
+    b.onclick = () => {
+      sex = b.dataset.sex as Sex
+      root.querySelectorAll('[data-sex]').forEach((x) => x.classList.toggle('on', x === b))
+    }
+  })
+  $('#reroll').onclick = reroll
   const input = $<HTMLInputElement>('#pet-name')
   const go = () => {
     root.hidden = true
-    onStart(species, input.value.trim() || (species === 'hamster' ? 'Бублик' : 'Пампушка'))
+    onStart(species, input.value.trim() || SPECIES[species].names[sex], look, sex)
   }
   $('#go').onclick = go
   input.onkeydown = (e) => { if (e.key === 'Enter') go() }
+  $('#look-desc').textContent = describeLook(look)
+  onPreview(species, look)
 }
+
+export interface UIHooks {
+  reset(): void
+  change(): void
+  trick(id: TrickId): void
+  goal(e: GoalEvent): void
+  select(id: number): void
+  adopt(species: Species, sex: Sex, look: Look, name: string): void
+  buyCage(style: number, table: number, tiers: number): void
+  expand(cageId: number): void
+  addTiers(cageId: number): void
+  movePet(petId: number, cageId: number): void
+  goHome(petId: number): void
+}
+
+type Modal = 'shop' | 'kitchen' | 'traits' | 'goals' | 'adopt' | 'settings'
 
 export class UI {
   tool: Tool = 'hand'
   food: FoodId = 'pellets'
-  private modal: 'shop' | 'kitchen' | 'traits' | null = null
+  /** клітка, на яку дивиться камера: туди йдуть покупки */
+  focusCage: number
+  private modal: Modal | null = null
   private pot: FoodId[] = []
   private confirmReset = false
+  private relT = 0
+  /** яке вікно зараз на екрані: щоб знати, чи зберігати прокрутку */
+  private shownModal: Modal | null = null
+  private adoptDraft: { species: Species; sex: Sex; look: Look; name: string } | null = null
+  private petsKey = ''
 
-  constructor(
-    private s: Save,
-    private onReset: () => void,
-    private onChange: () => void,
-    private onTrick: (id: TrickId) => void,
-  ) {
+  constructor(private s: Save, private h: UIHooks) {
+    this.focusCage = s.cages[0].id
     const hud = $('#hud')
     hud.hidden = false
     hud.innerHTML = `
       <div class="panel stats">
-        <div class="head"><b>${SPECIES[s.species].icon} ${esc(s.name)}</b><span id="coins"></span></div>
+        <div id="pet-tabs"></div>
+        <div class="head"><b id="pet-title"></b><span id="coins"></span></div>
         <div id="emotion"></div>
+        <div id="age-line"></div>
         ${BARS.map(([id, icon, name]) => `
           <div class="bar" title="${name}"><i>${icon}</i><span>${name}</span><div><em data-bar="${id}"></em></div></div>`).join('')}
+        <div class="bar" id="preg-bar" title="Вагітність"><i>🤰</i><span>Вагітність</span><div><em data-bar="preg"></em></div></div>
         <div id="trust-label"></div>
+        <div class="cage-box">
+          <div id="cage-title"></div>
+          <div class="bar" title="Чистота клітки"><i>✨</i><span>Чистота</span><div><em data-bar="clean"></em></div></div>
+          <div class="bar" title="Тіснота: скільки місць зайнято"><i>📦</i><span>Тіснота</span><div><em data-bar="crowd"></em></div></div>
+        </div>
       </div>
       <div class="side">
         <button data-modal="shop">🛒 Магазин</button>
         <button data-modal="kitchen">🍳 Кухня</button>
+        <button data-modal="goals">🏆 Завдання <span id="goals-badge"></span></button>
         <button data-modal="traits">📖 Характер</button>
         <button data-mute>${sound.muted ? '🔇 Без звуку' : '🔊 Звук'}</button>
+        <button data-modal="settings">⚙️ Налаштування</button>
+        <small class="keys">WASD — ходити · C — присісти<br>ПКМ — обертати · коліщатко — зум</small>
       </div>
       <div class="bottom">
         <div id="hint"></div>
@@ -117,13 +196,37 @@ export class UI {
       if (!b) return
       if (b.dataset.tool) this.setTool(b.dataset.tool as Tool)
       if (b.dataset.food) { this.food = b.dataset.food as FoodId; this.renderFoods() }
-      if (b.dataset.modal) this.open(b.dataset.modal as 'shop')
-      if (b.dataset.trick) this.onTrick(b.dataset.trick as TrickId)
+      if (b.dataset.modal) this.open(b.dataset.modal as Modal)
+      if (b.dataset.trick) this.h.trick(b.dataset.trick as TrickId)
+      if (b.dataset.pet) this.h.select(Number(b.dataset.pet))
       if (b.dataset.mute !== undefined) b.textContent = sound.toggle() ? '🔇 Без звуку' : '🔊 Звук'
       b.blur()
     })
 
     const dlg = $('#modal')
+    // повзунки творчого режиму: значення — одразу, збереження — коли відпустили
+    dlg.oninput = (e) => {
+      const el = e.target as HTMLInputElement
+      if (el.type !== 'range') return
+      const v = Number(el.value)
+      const p = this.pet
+      if (el.dataset.stat) (p.stats as unknown as Record<string, number>)[el.dataset.stat] = v
+      if (el.dataset.trait) (p.traits as unknown as Record<string, number>)[el.dataset.trait] = v
+      if (el.dataset.clean) cageById(this.s, p.cage).dirt = 100 - v
+      if (el.dataset.relv) {
+        const o = petById(this.s, Number(el.dataset.relv))
+        if (o) {
+          this.s.relations[relKey(p.id, o.id)] = v
+          this.liveRels()
+        }
+        return
+      }
+      const out = el.nextElementSibling
+      if (out) out.textContent = String(v)
+    }
+    dlg.onchange = (e) => {
+      if ((e.target as HTMLInputElement).type === 'range') this.h.change()
+    }
     dlg.onclick = (e) => {
       if (e.target === dlg) return this.close()
       const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button')
@@ -135,40 +238,88 @@ export class UI {
       if (d.pot) { this.pot.push(d.pot as FoodId); this.render() }
       if (d.unpot !== undefined) { this.pot.splice(Number(d.unpot), 1); this.render() }
       if (d.cook !== undefined) this.cook()
+      if (d.free !== undefined) {
+        this.s.settings = { ...this.s.settings, free: !this.s.settings?.free }
+        this.toast(this.s.settings.free ? '🎨 Творчий режим: усе безкоштовне, показники — повзунками в «Характері»' : '🪙 Звичайна гра: покупки знову за монети')
+        this.h.change()
+        this.render()
+      }
+      if (d.muteSet !== undefined) {
+        sound.toggle()
+        const mb = document.querySelector<HTMLElement>('[data-mute]')
+        if (mb) mb.textContent = sound.muted ? '🔇 Без звуку' : '🔊 Звук'
+        this.render()
+      }
+      if (d.expand !== undefined) { this.h.expand(this.focusCage); this.render() }
+      if (d.buyCage !== undefined) { this.h.buyCage(Math.floor(Math.random() * CAGE_STYLES.length), Math.floor(Math.random() * TABLE_STYLES.length), Number(d.buyCage)); this.close() }
+      if (d.tiers !== undefined) { this.h.addTiers(this.focusCage); this.render() }
+      if (d.home !== undefined) { this.h.goHome(this.s.selected); this.render() }
+      if (d.adopt) this.startAdopt(d.adopt as Species)
+      if (d.draftSex) { this.adoptDraft!.sex = d.draftSex as Sex; this.render() }
+      if (d.draftReroll !== undefined) { this.adoptDraft!.look = rollLook(this.adoptDraft!.species); this.render() }
+      if (d.draftGo !== undefined) this.finishAdopt()
+      if (d.move) { this.h.movePet(this.s.selected, Number(d.move)); this.render() }
+      if (d.selectPet) { this.h.select(Number(d.selectPet)); this.render() }
       if (d.reset !== undefined) {
-        if (this.confirmReset) return this.onReset()
+        if (this.confirmReset) return this.h.reset()
         this.confirmReset = true
         this.render()
       }
     }
+    dlg.addEventListener('input', (e) => {
+      const el = e.target as HTMLInputElement
+      if (el.id === 'draft-name' && this.adoptDraft) this.adoptDraft.name = el.value
+    })
 
     addEventListener('keydown', (e) => {
+      if ((e.target as HTMLElement).closest?.('input')) return
       if (e.key === 'Escape') this.close()
       const t = TOOLS[Number(e.key) - 1]
       if (t && !this.modal) this.setTool(t.id)
     })
 
     this.setTool('hand')
+    this.renderGoals()
+    this.renderPets()
+  }
+
+  get pet() {
+    return petById(this.s, this.s.selected) ?? this.s.pets[0]
   }
 
   setTool(t: Tool) {
     this.tool = t
     document.querySelectorAll<HTMLElement>('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === t))
-    $('#hint').textContent = t === 'bath'
-      ? this.s.species === 'hamster'
-        ? "Затисни і три тваринку — піщана ванна (хом'яків водою мити не можна)"
-        : 'Затисни і три тваринку — тепла водяна ванна'
-      : TOOLS.find((x) => x.id === t)!.hint
+    $('#hint').textContent = t === 'bath' ? BATH_HINT[SPECIES[this.pet.species].bath] : TOOLS.find((x) => x.id === t)!.hint
     this.renderFoods()
     this.renderTricks()
+  }
+
+  /** вкладки тваринок; перемальовуються лише коли щось змінилось */
+  renderPets(force = false) {
+    const s = this.s
+    const key = s.selected + '|' + s.pets.map((p) => `${p.id}${p.name}${isAdult(p)}${!!p.pregnancy}${p.cage}${!!p.roam}`).join()
+    if (!force && key === this.petsKey) return
+    this.petsKey = key
+    const byCage = s.cages.map((c) => s.pets.filter((p) => p.cage === c.id))
+    $('#pet-tabs').innerHTML = byCage.map((list, i) => list.length
+      ? `<div class="tab-group"><small>№${s.cages[i].slot + 1}</small>${list.map((p) => `
+          <button data-pet="${p.id}" class="${p.id === s.selected ? 'on' : ''}" title="${esc(p.name)}">
+            ${petIcon(p)}<span>${esc(p.name)}</span><em class="sex-${p.sex}">${sexIcon(p.sex)}</em>${p.pregnancy ? '🤰' : ''}${p.roam ? '🐾' : ''}
+          </button>`).join('')}</div>`
+      : '').join('')
+    const p = this.pet
+    $('#pet-title').textContent = `${SPECIES[p.species].icon} ${p.name} ${sexIcon(p.sex)}`
+    this.setTool(this.tool)
   }
 
   renderTricks() {
     const el = $('#tricks')
     el.hidden = this.tool !== 'trick'
+    const p = this.pet
     el.innerHTML = (Object.keys(TRICKS) as TrickId[]).map((id) => `
       <button data-trick="${id}">
-        <span>${TRICKS[id].icon}</span><small>${TRICKS[id].name} · ${Math.round(this.s.tricks[id])}%</small>
+        <span>${TRICKS[id].icon}</span><small>${TRICKS[id].name} · ${Math.round(p.tricks[id])}%</small>
       </button>`).join('')
   }
 
@@ -187,17 +338,96 @@ export class UI {
       </button>`).join('')
   }
 
+  private setBar(id: string, v: number, invert = false) {
+    const el = $(`[data-bar="${id}"]`)
+    el.style.width = `${Math.min(100, v)}%`
+    const good = invert ? 100 - v : v
+    el.style.background = good < 25 ? '#fa5252' : good < 55 ? '#fab005' : '#40c057'
+  }
+
+  /** розділ «Стосунки» у відкритому «Характері» — наживо, без перемальовування всього вікна */
+  liveRels() {
+    if (this.modal !== 'traits') return
+    const s = this.s, p = this.pet
+    document.querySelectorAll<HTMLElement>('#modal [data-rel]').forEach((row) => {
+      const o = petById(s, Number(row.dataset.rel))
+      if (!o) return
+      const v = getRel(s, p, o)
+      const l = relLabel(v)
+      const em = row.querySelector<HTMLElement>('.relbar em')
+      if (em) em.style.left = `${(v + 100) / 2}%`
+      const range = row.querySelector<HTMLInputElement>('input[type=range]')
+      if (range && document.activeElement !== range) range.value = String(Math.round(v))
+      const lab = row.querySelector<HTMLElement>('.rel-l')
+      if (lab) {
+        lab.textContent = `${l.icon} ${l.text}${s.settings?.free ? ` · ${Math.round(v)}` : ''}`
+        lab.title = String(Math.round(v))
+      }
+      const n = row.querySelector<HTMLElement>('.rel-n')
+      if (n) n.innerHTML = this.relNote(p, o, v)
+    })
+  }
+
+  private relNote(p: Pet, o: Pet, v: number) {
+    const s = this.s
+    const same = o.cage === p.cage
+    const block = mateBlocker(s, p, o)
+    if (same && o.species !== p.species) return '<small class="warn">Різні види — розсели!</small>'
+    if (same && v <= -25) return '<small class="warn">Сваряться! Розсели в різні клітки</small>'
+    if (!block) return '<small class="love">💕 Можуть мати малюків</small>'
+    if (!same) return `<small>живе в клітці №${cageById(s, o.cage).slot + 1}</small>`
+    return ''
+  }
+
   update(emotion: Emotion) {
-    const st = this.s.stats
-    for (const [id] of BARS) {
-      const v = id === 'clean' ? 100 - this.s.dirt : st[id]
-      const el = $(`[data-bar="${id}"]`)
-      el.style.width = `${v}%`
-      el.style.background = v < 25 ? '#fa5252' : v < 55 ? '#fab005' : '#40c057'
+    if ((this.relT = (this.relT ?? 0) + 1) % 30 === 0) this.liveRels()
+    const p = this.pet
+    const st = p.stats
+    for (const [id] of BARS) this.setBar(id, st[id])
+    const c = cageById(this.s, p.cage)
+    this.setBar('clean', 100 - c.dirt)
+    const crowd = crowding(this.s, c)
+    this.setBar('crowd', crowd * 75, true)
+    const used = Math.round(crowd * CAPACITY[c.size] * 10) / 10
+    $('#cage-title').innerHTML = p.roam
+      ? `🐾 На вигулі · дім — клітка №${c.slot + 1}`
+      : `Клітка №${c.slot + 1}${c.tiers ? ' 🪜' : ''} · місць ${used}/${CAPACITY[c.size]}${crowd > 1 ? ' · <b class="warn">тісно!</b>' : ''}`
+    $('#preg-bar').hidden = !p.pregnancy
+    if (p.pregnancy) {
+      const el = $('[data-bar="preg"]')
+      el.style.width = `${pregnancyProgress(p) * 100}%`
+      el.style.background = '#f783ac'
     }
-    $('#coins').textContent = `🪙 ${Math.floor(this.s.coins)}`
+    $('#age-line').textContent = isAdult(p)
+      ? `${p.sex === 'f' ? 'Доросла' : 'Дорослий'}${p.pregnancy ? ' · чекає малюків' : ''}`
+      : `Малюк · підріс на ${Math.round(growth(p) * 100)}%`
+    $('#coins').textContent = this.s.settings?.free ? '🪙 ∞' : `🪙 ${Math.floor(this.s.coins)}`
     $('#emotion').textContent = `${EMOTIONS[emotion].icon} ${EMOTIONS[emotion].label}`
-    $('#trust-label').textContent = `${trustLabel(st.trust)} · настрій ${Math.round(mood(this.s))}%`
+    $('#trust-label').textContent = `${trustLabel(st.trust)} · настрій ${Math.round(mood(p, c))}%`
+    this.renderPets()
+  }
+
+  /** значок на кнопці; у відкритому вікні — лише смужки прогресу, щоб не збивати прокрутку */
+  renderGoals(full = false) {
+    const g = this.s.goals
+    const done = g.tasks.filter((t) => t.done).length
+    const badge = $('#goals-badge')
+    badge.textContent = `${done}/${g.tasks.length}`
+    badge.className = done === g.tasks.length ? 'badge ok' : 'badge'
+    if (this.modal !== 'goals') return
+    if (full) return this.render()
+    g.tasks.forEach((t, i) => {
+      const el = document.querySelector<HTMLElement>(`[data-task="${i}"]`)
+      if (!el) return
+      const def = DAILY[t.id]
+      el.querySelector<HTMLElement>('em')!.style.width = `${(t.progress / def.target) * 100}%`
+      el.querySelector('small')!.textContent = this.progressText(t.progress, def.target, def.event)
+    })
+  }
+
+  private progressText(p: number, target: number, e: GoalEvent) {
+    const timed = e === 'pet' || e === 'play' || e === 'bath' || e === 'carry' || e === 'roam'
+    return `${Math.floor(p)}/${target}${timed ? ' с' : ''}`
   }
 
   toast(msg: string) {
@@ -206,10 +436,10 @@ export class UI {
     const box = $('#toasts')
     box.append(t)
     while (box.children.length > 4) box.firstElementChild!.remove()
-    setTimeout(() => t.remove(), 3500)
+    setTimeout(() => t.remove(), 4000)
   }
 
-  private open(m: 'shop' | 'kitchen' | 'traits') {
+  open(m: Modal) {
     this.modal = m
     this.pot = []
     this.confirmReset = false
@@ -218,26 +448,53 @@ export class UI {
 
   private close() {
     this.modal = null
+    this.shownModal = null
+    this.adoptDraft = null
     $('#modal').hidden = true
+  }
+
+  /** перемалювати відкрите вікно, якщо воно залежить від стану */
+  refresh() {
+    if ((document.activeElement as HTMLInputElement | null)?.type === 'range') return
+    if (this.modal === 'traits' || this.modal === 'shop') this.render()
+  }
+
+  private get cage() {
+    return cageById(this.s, this.focusCage)
   }
 
   private buyItem(id: ItemId) {
     const it = ITEMS[id]
-    if (this.s.owned.includes(id) || this.s.coins < it.price) return
-    this.s.coins -= it.price
-    this.s.owned.push(id)
-    this.toast(`${it.icon} ${it.name} — у клітці!`)
-    this.onChange()
+    const c = this.cage
+    if (c.owned.includes(id) || !canPay(this.s, it.price)) return
+    pay(this.s, it.price)
+    c.owned.push(id)
+    this.toast(`${it.icon} ${it.name} — у клітці №${c.slot + 1}!`)
+    this.h.change()
     this.render()
   }
 
   private buyFood(id: FoodId) {
-    if (this.s.coins < FOODS[id].price) return
-    this.s.coins -= FOODS[id].price
+    if (!canPay(this.s, FOODS[id].price)) return
+    pay(this.s, FOODS[id].price)
     this.s.inventory[id] = this.count(id) + 1
     this.renderFoods()
-    this.onChange()
+    this.h.change()
     this.render()
+  }
+
+  private startAdopt(species: Species) {
+    this.adoptDraft = { species, sex: Math.random() < 0.5 ? 'f' : 'm', look: rollLook(species), name: '' }
+    this.modal = 'adopt'
+    this.render()
+  }
+
+  private finishAdopt() {
+    const d = this.adoptDraft
+    if (!d) return
+    const name = d.name.trim() || SPECIES[d.species].names[d.sex]
+    this.h.adopt(d.species, d.sex, d.look, name)
+    this.close()
   }
 
   private cook() {
@@ -247,14 +504,15 @@ export class UI {
     this.s.inventory[a] = this.count(a) - 1
     this.s.inventory[b] = this.count(b) - 1
     this.s.inventory[out] = this.count(out) + 1
-    const fresh = out !== 'mush' && !this.s.discovered.recipes.includes(out)
-    if (fresh) this.s.discovered.recipes.push(out)
+    const fresh = out !== 'mush' && !this.s.recipes.includes(out)
+    if (fresh) this.s.recipes.push(out)
+    if (out !== 'mush') this.h.goal('cook')
     this.toast(out === 'mush'
       ? '🫕 Вийшла каша-малаша… Спробуй інше поєднання'
       : `${FOODS[out].icon} ${fresh ? 'Новий рецепт: ' : 'Готово: '}${FOODS[out].name}`)
     this.pot = []
     this.renderFoods()
-    this.onChange()
+    this.h.change()
     this.render()
   }
 
@@ -264,23 +522,9 @@ export class UI {
     dlg.hidden = false
     const s = this.s
     let body = ''
-    if (this.modal === 'shop') {
-      const items = (Object.keys(ITEMS) as ItemId[]).filter((id) => !ITEMS[id].species || ITEMS[id].species === s.species)
-      body = `
-        <h2>🛒 Магазин <span>🪙 ${Math.floor(s.coins)}</span></h2>
-        <h3>Обладнання</h3>
-        <div class="list">${items.map((id) => {
-          const it = ITEMS[id], own = s.owned.includes(id)
-          return `<div class="row-item"><span class="ic">${it.icon}</span>
-            <div><b>${it.name}</b><small>${it.desc}</small></div>
-            <button data-buy-item="${id}" ${own || s.coins < it.price ? 'disabled' : ''}>${own ? 'Є' : `🪙 ${it.price}`}</button></div>`
-        }).join('')}</div>
-        <h3>Продукти</h3>
-        <div class="list">${INGREDIENTS.map((id) => `
-          <div class="row-item"><span class="ic">${FOODS[id].icon}</span>
-            <div><b>${FOODS[id].name}</b><small>у запасі: ${this.count(id)}</small></div>
-            <button data-buy-food="${id}" ${s.coins < FOODS[id].price ? 'disabled' : ''}>🪙 ${FOODS[id].price}</button></div>`).join('')}</div>`
-    } else if (this.modal === 'kitchen') {
+    if (this.modal === 'shop') body = this.shopBody()
+    else if (this.modal === 'adopt') body = this.adoptBody()
+    else if (this.modal === 'kitchen') {
       const left = (id: FoodId) => this.count(id) - this.pot.filter((p) => p === id).length
       body = `
         <h2>🍳 Кухня</h2>
@@ -294,22 +538,179 @@ export class UI {
         <div class="grid">${INGREDIENTS.map((id) => `
           <button data-pot="${id}" ${left(id) <= 0 || this.pot.length >= 2 ? 'disabled' : ''}>
             <span>${FOODS[id].icon}</span><small>${FOODS[id].name} · ${left(id)}</small></button>`).join('')}</div>
-        <h3>Книга рецептів ${s.discovered.recipes.length}/${RECIPES.length}</h3>
-        <ul>${RECIPES.map((r) => s.discovered.recipes.includes(r.out)
+        <h3>Книга рецептів ${s.recipes.length}/${RECIPES.length}</h3>
+        <ul>${RECIPES.map((r) => s.recipes.includes(r.out)
           ? `<li>${FOODS[r.a].icon} + ${FOODS[r.b].icon} = ${FOODS[r.out].icon} ${FOODS[r.out].name}</li>`
           : '<li class="locked">❔ + ❔ = ще не відкрито</li>').join('')}</ul>`
-    } else {
-      const food = (known: boolean, id: FoodId) => (known ? `${FOODS[id].icon} ${FOODS[id].name}` : '❔ ще не відомо')
+    } else if (this.modal === 'settings') {
+      const free = !!s.settings?.free
       body = `
-        <h2>📖 ${esc(s.name)}</h2>
-        ${TRAITS.map(([id, name]) => `
-          <div class="bar wide"><span>${name}</span><div><em style="width:${s.traits[id]}%"></em></div><b>${s.traits[id]}</b></div>`).join('')}
-        <p>Улюблена їжа: <b>${food(s.discovered.fav, s.fav)}</b></p>
-        <p>Ненависна їжа: <b>${food(s.discovered.hated, s.hated)}</b></p>
-        <button data-reset class="danger">${this.confirmReset
-          ? `Точно? ${esc(s.name)} і весь прогрес зникнуть. Натисни ще раз`
-          : 'Почати спочатку'}</button>`
-    }
+        <h2>⚙️ Налаштування</h2>
+        <div class="list">
+          <div class="row-item"><span class="ic">🎨</span>
+            <div><b>Творчий режим</b><small>Усе в магазині безкоштовне, а в «Характері» повзунками можна змінювати показники тваринки й чистоту клітки</small></div>
+            <button data-free>${free ? '✅ Увімкнено' : 'Вимкнено'}</button></div>
+          <div class="row-item"><span class="ic">${sound.muted ? '🔇' : '🔊'}</span>
+            <div><b>Звук</b><small>Голоси тваринок і котика</small></div>
+            <button data-mute-set>${sound.muted ? 'Вимкнено' : '✅ Увімкнено'}</button></div>
+        </div>`
+    } else if (this.modal === 'goals') {
+      const g = s.goals
+      const got = g.achievements.length, all = Object.keys(ACHIEVEMENTS).length
+      body = `
+        <h2>🏆 Завдання</h2>
+        <h3>Сьогодні${g.streak ? ` · 🔥 серія ${g.streak} дн.` : ''}</h3>
+        <div class="list">${g.tasks.map((t, i) => {
+          const def = DAILY[t.id]
+          return `<div class="row-item task ${t.done ? 'done' : ''}" data-task="${i}">
+            <span class="ic">${t.done ? '✅' : '🎯'}</span>
+            <div><b>${def.text}</b><div class="bar-mini"><em style="width:${(t.progress / def.target) * 100}%"></em></div>
+              <small>${this.progressText(t.progress, def.target, def.event)}</small></div>
+            <span class="reward">🪙 ${def.reward}</span></div>`
+        }).join('')}</div>
+        <p>${g.dayDone ? '🌟 Усе виконано! Нові завдання — завтра.' : 'Виконай усі три — отримаєш бонус і продовжиш серію.'}</p>
+        <h3>Досягнення ${got}/${all}</h3>
+        <div class="achievements">${Object.entries(ACHIEVEMENTS).map(([id, a]) => {
+          const has = g.achievements.includes(id)
+          return `<div class="ach ${has ? 'got' : ''}" title="${a.desc} · 🪙 ${a.reward}">
+            <span>${has ? a.icon : '🔒'}</span><b>${a.name}</b><small>${a.desc}</small></div>`
+        }).join('')}</div>`
+    } else body = this.traitsBody()
+    // те саме вікно перемальовується (купівля, повзунки) — прокрутка лишається, де була
+    const old = dlg.querySelector<HTMLElement>('.card')
+    const keep = old && this.shownModal === this.modal ? old.scrollTop : 0
     dlg.innerHTML = `<div class="card"><button class="x" data-close>✕</button>${body}</div>`
+    dlg.querySelector<HTMLElement>('.card')!.scrollTop = keep
+    this.shownModal = this.modal
+  }
+
+  /** куди оселиться тваринка цього виду, або причина, чому нікуди */
+  private homeFor(sp: Species) {
+    const s = this.s
+    const fit = [this.cage, ...s.cages].find((c) => !cageBlocker(s, { species: sp }, c))
+    return fit ? { cage: fit } : { no: cageBlocker(s, { species: sp }, this.cage)! }
+  }
+
+  private shopBody() {
+    const s = this.s, c = this.cage
+    const residents = new Set(s.pets.filter((p) => p.cage === c.id).map((p) => p.species))
+    const items = (Object.keys(ITEMS) as ItemId[]).filter((id) => itemFits(id, residents))
+    const next = c.size < 2 ? EXPAND_PRICE[c.size] : 0
+    const full = s.pets.length >= MAX_PETS
+    const climbersOnly = [...residents].every((sp) => SPECIES[sp].climber)
+    const cagesFull = s.cages.length >= MAX_CAGES
+    return `
+      <h2>🛒 Магазин <span>🪙 ${s.settings?.free ? '∞' : Math.floor(s.coins)}</span></h2>
+      <p class="muted">Покупки — для клітки №${c.slot + 1}, на яку ти дивишся. Ходи квартирою клавішами WASD.</p>
+      <h3>Тваринки</h3>
+      <div class="list">${(Object.keys(SPECIES) as Species[]).map((sp) => {
+        const home = this.homeFor(sp)
+        const note = full ? `Максимум ${MAX_PETS} тваринок`
+          : home.cage ? `Оселиться в клітці №${home.cage.slot + 1}${SPECIES[sp].climber ? ' · любить поверхи' : ' · лише одноповерхова клітка'}`
+          : `<span class="warn">${home.no}. Купи нову клітку</span>`
+        return `<div class="row-item"><span class="ic">${SPECIES[sp].icon}</span>
+          <div><b>${SPECIES[sp].name}</b><small>${note}</small></div>
+          <button data-adopt="${sp}" ${full || !home.cage || !canPay(s, SPECIES[sp].price) ? 'disabled' : ''}>🪙 ${SPECIES[sp].price}</button></div>`
+      }).join('')}</div>
+      <h3>Клітки</h3>
+      <div class="list">
+        <div class="row-item"><span class="ic">↔️</span>
+          <div><b>Розширити клітку №${c.slot + 1}</b><small>${c.size < 2
+            ? `Місць: ${CAPACITY[c.size]} → ${CAPACITY[c.size + 1]}. Менше тісноти й сварок`
+            : `Уже найбільша: ${CAPACITY[c.size]} місць`}</small></div>
+          <button data-expand ${!next || !canPay(s, next) ? 'disabled' : ''}>${next ? `🪙 ${next}` : 'Макс.'}</button></div>
+        <div class="row-item"><span class="ic">🪜</span>
+          <div><b>Поверхи з драбинками в №${c.slot + 1}</b><small>${c.tiers ? 'Уже є'
+            : climbersOnly ? "Дві полиці й драбинки — для хом'яків і шиншил"
+            : 'Свинкам і кроликам поверхи небезпечні'}</small></div>
+          <button data-tiers ${c.tiers || !climbersOnly || !canPay(s, TIER_PRICE) ? 'disabled' : ''}>${c.tiers ? 'Є' : `🪙 ${TIER_PRICE}`}</button></div>
+        <div class="row-item"><span class="ic">🏢</span>
+          <div><b>Нова багатоповерхова клітка</b><small>${cagesFull ? 'Більше столів у вітальні не вміститься' : "Для хом'яків і шиншил: полиці й драбинки"}</small></div>
+          <button data-buy-cage="1" ${cagesFull || !canPay(s, CAGE_PRICE) ? 'disabled' : ''}>🪙 ${CAGE_PRICE}</button></div>
+        <div class="row-item"><span class="ic">🏠</span>
+          <div><b>Нова одноповерхова клітка</b><small>${cagesFull ? 'Більше столів у вітальні не вміститься' : 'Для свинок і кроликів, або щоб розселити тих, хто не ладнає'}</small></div>
+          <button data-buy-cage="0" ${cagesFull || !canPay(s, CAGE_PRICE) ? 'disabled' : ''}>🪙 ${CAGE_PRICE}</button></div>
+      </div>
+      <h3>Обладнання для клітки №${c.slot + 1}</h3>
+      <div class="list">${items.map((id) => {
+        const it = ITEMS[id], own = c.owned.includes(id)
+        return `<div class="row-item"><span class="ic">${it.icon}</span>
+          <div><b>${it.name}</b><small>${it.desc}</small></div>
+          <button data-buy-item="${id}" ${own || !canPay(s, it.price) ? 'disabled' : ''}>${own ? 'Є' : `🪙 ${it.price}`}</button></div>`
+      }).join('')}</div>
+      <h3>Продукти</h3>
+      <div class="list">${INGREDIENTS.map((id) => `
+        <div class="row-item"><span class="ic">${FOODS[id].icon}</span>
+          <div><b>${FOODS[id].name}</b><small>у запасі: ${this.count(id)}</small></div>
+          <button data-buy-food="${id}" ${!canPay(s, FOODS[id].price) ? 'disabled' : ''}>🪙 ${FOODS[id].price}</button></div>`).join('')}</div>`
+  }
+
+  private adoptBody() {
+    const d = this.adoptDraft!
+    return `
+      <h2>${SPECIES[d.species].icon} Нова тваринка <span>🪙 ${SPECIES[d.species].price}</span></h2>
+      <p>${SPECIES[d.species].name} оселиться в клітці №${(this.homeFor(d.species).cage ?? this.cage).slot + 1}.</p>
+      <div class="sex-row">
+        <button data-draft-sex="f" class="${d.sex === 'f' ? 'on' : ''}">♀ Дівчинка</button>
+        <button data-draft-sex="m" class="${d.sex === 'm' ? 'on' : ''}">♂ Хлопчик</button>
+      </div>
+      <div class="look-row">
+        <small>${swatches(d.look)} ${describeLook(d.look)}</small>
+        <button data-draft-reroll>🎲 Інший</button>
+      </div>
+      <input id="draft-name" maxlength="20" placeholder="Як назвемо?" value="${esc(d.name)}" />
+      <button class="primary wide" data-draft-go>Взяти додому</button>`
+  }
+
+  /** творчий режим: повзунки замість шкал */
+  private creativeBody(p: Pet) {
+    const c = cageById(this.s, p.cage)
+    const row = (kind: string, id: string, icon: string, name: string, v: number) => `
+      <label class="slider"><span>${icon} ${name}</span>
+        <input type="range" min="0" max="100" step="1" value="${Math.round(v)}" data-${kind}="${id}">
+        <b>${Math.round(v)}</b></label>`
+    return `
+      <h3>🎨 Показники</h3>
+      ${BARS.map(([id, icon, name]) => row('stat', id, icon, name, p.stats[id] ?? 0)).join('')}
+      ${row('clean', 'clean', '✨', `Чистота клітки №${c.slot + 1}`, 100 - c.dirt)}
+      <h3>🎨 Характер</h3>
+      ${TRAITS.map(([id, name]) => row('trait', id, '', name, p.traits[id])).join('')}`
+  }
+
+  private traitsBody() {
+    const s = this.s, p = this.pet
+    const food = (known: boolean, id: FoodId) => (known ? `${FOODS[id].icon} ${FOODS[id].name}` : '❔ ще не відомо')
+    const others = s.pets.filter((o) => o.id !== p.id)
+    const rels = others.map((o) => {
+      const v = getRel(s, p, o)
+      const l = relLabel(v)
+      const note = this.relNote(p, o, v)
+      const creative = !!s.settings?.free
+      return `<div class="rel" data-rel="${o.id}">
+        <button data-select-pet="${o.id}" class="link">${petIcon(o)} ${esc(o.name)} ${sexIcon(o.sex)}</button>
+        ${creative
+          ? `<input type="range" min="-100" max="100" step="1" value="${Math.round(v)}" data-relv="${o.id}">`
+          : `<div class="relbar"><em style="left:${(v + 100) / 2}%"></em></div>`}
+        <span class="rel-l" title="${Math.round(v)}">${l.icon} ${l.text}${creative ? ` · ${Math.round(v)}` : ''}</span><span class="rel-n">${note}</span></div>`
+    }).join('')
+    const parents = p.parents?.map((id) => petById(s, id)?.name).filter(Boolean)
+    return `
+      <h2>📖 ${esc(p.name)} ${sexIcon(p.sex)}</h2>
+      <p class="muted">${SPECIES[p.species].name} · ${isAdult(p) ? 'дорослий вік' : `малюк, підріс на ${Math.round(growth(p) * 100)}%`}${parents?.length ? ` · батьки: ${parents.map((n) => esc(n!)).join(' і ')}` : ''}</p>
+      <p>Окрас: ${swatches(p.look)} <b>${describeLook(p.look)}</b></p>
+      ${s.settings?.free ? this.creativeBody(p) : TRAITS.map(([id, name]) => `
+        <div class="bar wide"><span>${name}</span><div><em style="width:${p.traits[id]}%"></em></div><b>${p.traits[id]}</b></div>`).join('')}
+      <p>Улюблена їжа: <b>${food(p.discovered.fav, p.fav)}</b></p>
+      <p>Ненависна їжа: <b>${food(p.discovered.hated, p.hated)}</b></p>
+      ${others.length ? `<h3>Стосунки</h3><div class="rels">${rels}</div>` : ''}
+      ${p.roam ? `<h3>🐾 На вигулі</h3><p class="muted">Найкраще — взяти на руки (🫳) і віднести в клітку. Якщо не виходить:</p>
+        <button data-home>🏠 Повернути в клітку №${cageById(s, p.cage).slot + 1}</button>` : ''}
+      ${s.cages.length > 1 ? `<h3>Переселити</h3><div class="row">${s.cages.map((c) => {
+        const no = c.id === p.cage ? null : cageBlocker(s, p, c)
+        return `<button data-move="${c.id}" ${c.id === p.cage || no ? 'disabled' : ''} title="${no ? esc(no) : ''}">${c.tiers ? '🪜' : '🏠'} №${c.slot + 1} · ${CAGE_STYLES[c.style].name}${no ? ' 🚫' : ''}</button>`
+      }).join('')}</div>` : ''}
+      <button data-reset class="danger">${this.confirmReset
+        ? 'Точно? Усі тваринки і весь прогрес зникнуть. Натисни ще раз'
+        : 'Почати спочатку'}</button>`
   }
 }
