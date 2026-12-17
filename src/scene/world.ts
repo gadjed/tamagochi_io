@@ -1,113 +1,152 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { CAGE } from '../config'
-import { at, box, cyl, mat } from './prims'
+import { Apartment, FLOOR_Y } from './apartment'
+
+/** підлога кімнати: столи стоять на ній, клітки — на столах (дно клітки y = 0) */
+export { FLOOR_Y }
 
 export class World {
   renderer: THREE.WebGLRenderer
   scene = new THREE.Scene()
-  camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100)
+  camera = new THREE.PerspectiveCamera(42, 1, 0.5, 260)
+  /** камера, з якої реально дивимося: як camera, але не виходить за стіни. Нею ж цілимося курсором */
+  view = new THREE.PerspectiveCamera(42, 1, 0.5, 260)
   controls: OrbitControls
-  floor: THREE.Mesh
-  private bedding: THREE.MeshStandardMaterial
   private sun = new THREE.DirectionalLight(0xfff2dd, 2.4)
   private hemi = new THREE.HemisphereLight(0xfff8ee, 0x8a6a50, 1.3)
+  /** куди плавно летить камера (після вибору тваринки в іншій клітці) */
+  private fly: { x: number; z: number } | null = null
+  apartment = new Apartment()
+  /** клітки на столах */
+  cageSpans: { x: number; halfW: number }[] = []
+  /** присів (утримувати C): погляд опускається до підлоги */
+  crouch = false
+  private keys = new Set<string>()
+  /** межі руху по квартирі */
+  minX = -20
+  maxX = 110
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
     this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
 
     this.controls = new OrbitControls(this.camera, canvas)
     this.controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }
     this.controls.enablePan = false
     this.controls.enableDamping = true
     this.controls.target.set(0, 0.8, 0)
-    this.controls.minDistance = 8
-    this.controls.maxDistance = 24
-    this.controls.minPolarAngle = 0.35
-    this.controls.maxPolarAngle = 1.35
-    this.controls.minAzimuthAngle = -0.9
-    this.controls.maxAzimuthAngle = 0.9
+    // коліщатко миші — ближче/далі
+    this.controls.minDistance = 3
+    this.controls.maxDistance = 45
+    this.controls.zoomSpeed = 1.2
+    // ПКМ — оглянутися довкола на всі 360°
+    this.controls.minPolarAngle = 0.2
+    this.controls.maxPolarAngle = 1.45
     this.camera.position.set(0, 8, 14.5)
 
-    this.sun.position.set(5, 11, 7)
     this.sun.castShadow = true
-    this.sun.shadow.mapSize.set(2048, 2048)
+    this.sun.shadow.mapSize.set(4096, 4096)
     const sc = this.sun.shadow.camera
-    sc.left = -9; sc.right = 9; sc.top = 8; sc.bottom = -8
+    sc.left = -28; sc.right = 28; sc.top = 28; sc.bottom = -28; sc.near = 1; sc.far = 80
     this.sun.shadow.bias = -0.0005
-    this.scene.add(this.sun, this.hemi)
-
-    const { halfW: W, halfD: D, height: H } = CAGE
-
-    this.bedding = mat(0xecd9a8, 1)
-    this.floor = box(this.bedding, W * 2, 0.2, D * 2)
-    this.floor.position.y = -0.1
-    this.floor.castShadow = false
-    this.scene.add(this.floor)
-    this.scene.add(this.shavings())
-
-    // піддон
-    const tray = 0x4dabf7
-    const t = 0.25, rim = 0.65
-    this.scene.add(
-      at(box(tray, W * 2 + t * 2, rim, t), 0, rim / 2 - 0.2, D + t / 2),
-      at(box(tray, W * 2 + t * 2, rim, t), 0, rim / 2 - 0.2, -D - t / 2),
-      at(box(tray, t, rim, D * 2), -W - t / 2, rim / 2 - 0.2, 0),
-      at(box(tray, t, rim, D * 2), W + t / 2, rim / 2 - 0.2, 0),
-      at(box(tray, W * 2 + t * 2, 0.3, D * 2 + t * 2), 0, -0.35, 0),
-    )
-
-    // прути (передня стінка відкрита — через неї дивиться гравець)
-    const wire = new THREE.MeshStandardMaterial({ color: 0xc7ced6, metalness: 0.7, roughness: 0.35 })
-    const bar = (x: number, z: number) => {
-      const b = cyl(wire, 0.035, 0.035, H)
-      b.castShadow = false
-      return at(b, x, H / 2, z)
-    }
-    for (let x = -W; x <= W + 0.01; x += 0.6) this.scene.add(bar(x, -D - 0.1))
-    for (let z = -D + 0.5; z <= D + 0.01; z += 0.6) this.scene.add(bar(-W - 0.1, z), bar(W + 0.1, z))
-    for (const y of [H / 2, H]) {
-      this.scene.add(
-        at(box(wire, W * 2 + 0.3, 0.07, 0.07), 0, y, -D - 0.1),
-        at(box(wire, 0.07, 0.07, D * 2 + 0.2), -W - 0.1, y, 0),
-        at(box(wire, 0.07, 0.07, D * 2 + 0.2), W + 0.1, y, 0),
-      )
-    }
-
-    // кімната
-    const table = box(0xa9744f, 30, 0.4, 16)
-    table.position.y = -0.7
-    table.castShadow = false
-    const wall = box(0xf3e3d3, 50, 26, 0.3)
-    wall.position.set(0, 8, -8)
-    wall.castShadow = false
-    this.scene.add(table, wall)
+    this.sun.shadow.normalBias = 0.03
+    this.scene.add(this.sun, this.sun.target, this.hemi)
+    this.scene.add(this.apartment.root)
 
     addEventListener('resize', () => this.resize())
+    addEventListener('keydown', (e) => {
+      if ((e.target as HTMLElement).closest?.('input, textarea')) return
+      this.keys.add(e.code)
+    })
+    addEventListener('keyup', (e) => this.keys.delete(e.code))
+    addEventListener('blur', () => this.keys.clear())
     this.resize()
     this.updateLight()
+    this.followSun()
   }
 
-  private shavings() {
-    const n = 500
-    const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.22, 0.03, 0.07), mat(0xffffff, 1), n)
-    const d = new THREE.Object3D()
-    const c = new THREE.Color()
-    for (let i = 0; i < n; i++) {
-      d.position.set((Math.random() * 2 - 1) * (CAGE.halfW - 0.15), 0.02, (Math.random() * 2 - 1) * (CAGE.halfD - 0.15))
-      d.rotation.set(0, Math.random() * Math.PI, (Math.random() - 0.5) * 0.3)
-      d.updateMatrix()
-      inst.setMatrixAt(i, d.matrix)
-      inst.setColorAt(i, c.setHSL(0.11, 0.55, 0.6 + Math.random() * 0.25))
+  /** WASD / стрілки: ходимо вздовж столів; плавний переліт до клітки */
+  moveTick(dt: number) {
+    const k = this.keys
+    const fast = k.has('ShiftLeft') || k.has('ShiftRight') ? 2.2 : 1
+    let dx = 0, dz = 0
+    if (k.has('KeyA') || k.has('ArrowLeft')) dx -= 1
+    if (k.has('KeyD') || k.has('ArrowRight')) dx += 1
+    if (k.has('KeyW') || k.has('ArrowUp')) dz -= 1
+    if (k.has('KeyS') || k.has('ArrowDown')) dz += 1
+    const t = this.controls.target
+    const ease = 1 - Math.exp(-5 * dt)
+    if (dx || dz) {
+      this.fly = null
+      // рух відносно камери, але лише в площині підлоги
+      const fwd = new THREE.Vector3().subVectors(t, this.camera.position).setY(0).normalize()
+      const side = new THREE.Vector3(-fwd.z, 0, fwd.x)
+      const v = side.multiplyScalar(dx).add(fwd.multiplyScalar(-dz)).multiplyScalar(18 * fast * dt)
+      this.shift(v.x, v.z, 0)
+    } else if (this.fly) {
+      const f = this.fly
+      const ex = f.x - t.x, ez = f.z - t.z
+      if (Math.abs(ex) < 0.05 && Math.abs(ez) < 0.05) this.fly = null
+      else this.shift(ex * ease, ez * ease, 0)
     }
-    inst.receiveShadow = true
-    return inst
+    // висота голови стала; присів — дивимося на підлогу
+    this.crouch = k.has('KeyC')
+    const want = this.crouch ? FLOOR_Y + 1.5 : 0.8
+    this.shift(0, 0, (want - t.y) * (1 - Math.exp(-6 * dt)))
+    return !!(dx || dz)
   }
 
-  setDirt(dirt: number) {
-    this.bedding.color.set(0xecd9a8).lerp(new THREE.Color(0x8b7345), (dirt / 100) * 0.85)
+  private shift(dx: number, dz: number, dy: number) {
+    const t = this.controls.target
+    const nx = THREE.MathUtils.clamp(t.x + dx, this.minX, this.maxX)
+    const nz = THREE.MathUtils.clamp(t.z + dz, -3, 50)
+    const ox = nx - t.x, oz = nz - t.z
+    t.x += ox
+    t.z += oz
+    t.y += dy
+    this.camera.position.x += ox
+    this.camera.position.z += oz
+    this.camera.position.y += dy
+    this.followSun()
+  }
+
+  /** плавно перелетіти до клітки чи до точки в квартирі */
+  flyTo(x: number, z = 0) {
+    this.fly = { x: THREE.MathUtils.clamp(x, this.minX, this.maxX), z: THREE.MathUtils.clamp(z, -3, 50) }
+  }
+
+  /** кадр: камера не виходить за стіни квартири (бажана відстань зберігається) */
+  render() {
+    this.controls.update()
+    const t = this.controls.target
+    const v = this.view
+    v.copy(this.camera)
+    const M = 1.2
+    const box = { minX: -24 + M, maxX: 114 - M, minZ: -12 + M, maxZ: 56 - M }
+    // наскільки можна відсунутися від цілі вздовж променя до камери
+    let k = 1
+    const d = new THREE.Vector3().subVectors(this.camera.position, t)
+    if (d.x > 0 && t.x + d.x > box.maxX) k = Math.min(k, (box.maxX - t.x) / d.x)
+    if (d.x < 0 && t.x + d.x < box.minX) k = Math.min(k, (box.minX - t.x) / d.x)
+    if (d.z > 0 && t.z + d.z > box.maxZ) k = Math.min(k, (box.maxZ - t.z) / d.z)
+    if (d.z < 0 && t.z + d.z < box.minZ) k = Math.min(k, (box.minZ - t.z) / d.z)
+    k = Math.max(k, 0.05)
+    if (k < 1) v.position.copy(t).addScaledVector(d, k)
+    v.updateMatrixWorld()
+    this.renderer.render(this.scene, v)
+  }
+
+  /** тіні рахуються навколо того, на що дивимося */
+  private followSun() {
+    // крок прив'язки до текселя тіньової карти: тіні не «пливуть» і не мерехтять під час руху
+    const t = this.controls.target
+    const snap = 56 / 4096
+    const x = Math.round(t.x / snap) * snap, z = Math.round(t.z / snap) * snap
+    const y = t.y < -4 ? FLOOR_Y : 0
+    this.sun.target.position.set(x, y, z)
+    this.sun.position.set(x + 6, y + 16, z + 9)
   }
 
   updateLight(date = new Date()) {

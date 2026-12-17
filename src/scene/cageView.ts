@@ -1,0 +1,210 @@
+// Одна клітка на своєму столі: стіл, піддон, підстилка, прути, обладнання
+import * as THREE from 'three'
+import type { Level, Place, Ramp } from '../brain'
+import { CAGE_STYLES, cageDims, SLOT_STEP, spots, TABLE_STYLES, TIER_Y, type Dims, type Spots } from '../config'
+import type { Cage } from '../state'
+import { Equipment } from './items'
+import { at, box, cyl, mat } from './prims'
+import { FLOOR_Y } from './apartment'
+
+export class CageView implements Place {
+  readonly roam = false
+  pois: Place['pois'] = []
+  levels: Level[] = []
+  ramps: Ramp[] = []
+  /** розмір хатинки — під найбільшого мешканця */
+  houseScale = 1
+  /** світові координати клітки; усе всередині — у локальних */
+  root = new THREE.Group()
+  /** вміст клітки: тваринки, їжа, какульки — не перебудовується при розширенні */
+  inner = new THREE.Group()
+  poops = new THREE.Group()
+  eq = new Equipment()
+  dims!: Dims
+  spots!: Spots
+  floor!: THREE.Mesh
+  /** стіл, лоток і ґрати — тверді для руки */
+  shell = new THREE.Group()
+  private bedding = mat(0xecd9a8, 1)
+  private size = -1
+  private tiers = -1
+
+  constructor(public cage: Cage, houseScale = 1) {
+    this.houseScale = houseScale
+    this.root.position.set(cage.slot * SLOT_STEP, 0, 0)
+    this.root.add(this.shell, this.eq.root, this.poops, this.inner)
+    this.sync()
+  }
+
+  /** перебудувати, якщо клітку розширили або купили обладнання */
+  sync() {
+    if (this.cage.size !== this.size || this.cage.tiers !== this.tiers) {
+      this.size = this.cage.size
+      this.tiers = this.cage.tiers
+      this.dims = cageDims(this.size, !!this.tiers)
+      this.spots = spots(this.dims)
+      this.layout()
+      this.build()
+    }
+    this.eq.sync(this.cage, this.spots, this.dims.halfW, this.houseScale)
+  }
+
+  get boxes() {
+    return this.eq.boxes
+  }
+
+  get zones() {
+    return this.eq.zones
+  }
+
+  /** поверхи й драбинки (у багатоповерховій): полиця справа, вище — зліва */
+  private layout() {
+    const { halfW: W, halfD: D } = this.dims
+    this.levels = [{ y: 0, minX: -W + 0.6, maxX: W - 0.6, minZ: -D + 0.5, maxZ: D - 0.5 }]
+    this.ramps = []
+    if (!this.tiers) return
+    const sw = this.shelfW, front = this.shelfFront
+    this.levels.push(
+      { y: TIER_Y[1], minX: W - sw + 0.25, maxX: W - 0.6, minZ: -D + 0.5, maxZ: front - 0.3 },
+      { y: TIER_Y[2], minX: -W + 0.6, maxX: -W + sw - 0.25, minZ: -D + 0.5, maxZ: front - 0.3 },
+    )
+    this.ramps.push(
+      { lo: { x: W - 1.0, z: D - 0.5, lvl: 0 }, hi: { x: W - 1.0, z: front - 0.3, lvl: 1 } },
+      { lo: { x: W - sw + 0.5, z: -D + 0.8, lvl: 1 }, hi: { x: -W + sw - 0.25, z: -D + 0.8, lvl: 2 } },
+    )
+  }
+
+  private get shelfW() {
+    return this.dims.halfW * 2 * 0.42
+  }
+
+  private get shelfFront() {
+    return this.dims.halfD * 0.2
+  }
+
+  private build() {
+    const g = this.shell
+    g.clear()
+    const { halfW: W, halfD: D, height: H } = this.dims
+    const style = CAGE_STYLES[this.cage.style % CAGE_STYLES.length]
+    const trayMat = mat(style.tray, 0.6)
+    const table = TABLE_STYLES[this.cage.table % TABLE_STYLES.length]
+
+    // стіл
+    const tw = W * 2 + 7, td = D * 2 + 8
+    const top = box(mat(table.top, table.metal ? 0.4 : 0.75), tw, 0.4, td)
+    top.position.y = -0.7
+    top.castShadow = false
+    g.add(top)
+    const legH = -0.9 - FLOOR_Y
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const leg = table.metal
+          ? cyl(mat(table.legs, 0.3), 0.18, 0.14, legH)
+          : box(mat(table.legs, 0.8), 0.7, legH, 0.7)
+        leg.position.set(sx * (tw / 2 - 0.8), FLOOR_Y + legH / 2, sz * (td / 2 - 0.8))
+        g.add(leg)
+      }
+    }
+    if (!table.metal) {
+      // царга під стільницею
+      g.add(at(box(mat(table.legs, 0.8), tw - 1, 0.8, 0.3), 0, -1.3, td / 2 - 0.8))
+      g.add(at(box(mat(table.legs, 0.8), tw - 1, 0.8, 0.3), 0, -1.3, -td / 2 + 0.8))
+    }
+
+    // підстилка
+    this.floor = box(this.bedding, W * 2, 0.2, D * 2)
+    this.floor.position.y = -0.1
+    this.floor.castShadow = false
+    g.add(this.floor, this.shavings())
+
+    // піддон
+    const tray = style.tray
+    const t = 0.25, rim = 0.65
+    g.add(
+      at(box(tray, W * 2 + t * 2, rim, t), 0, rim / 2 - 0.2, D + t / 2),
+      at(box(tray, W * 2 + t * 2, rim, t), 0, rim / 2 - 0.2, -D - t / 2),
+      at(box(tray, t, rim, D * 2), -W - t / 2, rim / 2 - 0.2, 0),
+      at(box(tray, t, rim, D * 2), W + t / 2, rim / 2 - 0.2, 0),
+      at(box(tray, W * 2 + t * 2, 0.3, D * 2 + t * 2), 0, -0.35, 0),
+    )
+
+    // прути (передня стінка відкрита — через неї дивиться гравець)
+    const wire = new THREE.MeshStandardMaterial({ color: style.bars, metalness: 0.7, roughness: 0.35 })
+    const barGeo = new THREE.CylinderGeometry(0.035, 0.035, H, 8)
+    const bars: THREE.Vector3[] = []
+    for (let x = -W; x <= W + 0.01; x += 0.6) bars.push(new THREE.Vector3(x, H / 2, -D - 0.1))
+    for (let z = -D + 0.5; z <= D + 0.01; z += 0.6) bars.push(new THREE.Vector3(-W - 0.1, H / 2, z), new THREE.Vector3(W + 0.1, H / 2, z))
+    const inst = new THREE.InstancedMesh(barGeo, wire, bars.length)
+    const m = new THREE.Matrix4()
+    bars.forEach((p, i) => inst.setMatrixAt(i, m.makeTranslation(p.x, p.y, p.z)))
+    g.add(inst)
+    for (const y of [H / 2, H]) {
+      g.add(
+        at(box(wire, W * 2 + 0.3, 0.07, 0.07), 0, y, -D - 0.1),
+        at(box(wire, 0.07, 0.07, D * 2 + 0.2), -W - 0.1, y, 0),
+        at(box(wire, 0.07, 0.07, D * 2 + 0.2), W + 0.1, y, 0),
+      )
+    }
+    if (this.tiers) this.buildTiers(g, trayMat)
+  }
+
+  /** полиці з бортиком і драбинки зі сходинками */
+  private buildTiers(g: THREE.Group, trayColor: THREE.Material) {
+    const { halfW: W, halfD: D } = this.dims
+    const sw = this.shelfW, front = this.shelfFront
+    const depth = front + D
+    const board = mat(0xe6c79c, 0.8)
+    for (const [lvl, x0] of [[1, W - sw], [2, -W]] as const) {
+      const y = TIER_Y[lvl]
+      const shelf = box(board, sw, 0.14, depth)
+      shelf.position.set(x0 + sw / 2, y - 0.07, -D + depth / 2)
+      g.add(shelf)
+      // кольоровий бортик спереду, щоб не впасти
+      g.add(at(box(trayColor, sw, 0.3, 0.08), x0 + sw / 2, y + 0.1, front))
+    }
+    const wood = mat(0xc08a52, 0.8)
+    for (const r of this.ramps) {
+      const a = new THREE.Vector3(r.lo.x, TIER_Y[r.lo.lvl], r.lo.z)
+      const b = new THREE.Vector3(r.hi.x, TIER_Y[r.hi.lvl], r.hi.z)
+      const len = a.distanceTo(b)
+      const ramp = new THREE.Group()
+      ramp.add(at(box(wood, 0.85, 0.08, len), 0, -0.04, 0))
+      for (let k = 0.3; k < len - 0.2; k += 0.42) ramp.add(at(box(wood, 0.85, 0.07, 0.07), 0, 0.03, k - len / 2))
+      ramp.position.copy(a).add(b).multiplyScalar(0.5)
+      ramp.lookAt(b)
+      g.add(ramp)
+    }
+  }
+
+  private shavings() {
+    const { halfW: W, halfD: D } = this.dims
+    const n = Math.round(500 * (W / 6))
+    const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.22, 0.03, 0.07), mat(0xffffff, 1), n)
+    const d = new THREE.Object3D()
+    const c = new THREE.Color()
+    for (let i = 0; i < n; i++) {
+      d.position.set((Math.random() * 2 - 1) * (W - 0.15), 0.02, (Math.random() * 2 - 1) * (D - 0.15))
+      d.rotation.set(0, Math.random() * Math.PI, (Math.random() - 0.5) * 0.3)
+      d.updateMatrix()
+      inst.setMatrixAt(i, d.matrix)
+      inst.setColorAt(i, c.setHSL(0.11, 0.55, 0.6 + Math.random() * 0.25))
+    }
+    inst.receiveShadow = true
+    return inst
+  }
+
+  setDirt(dirt: number) {
+    this.bedding.color.set(0xecd9a8).lerp(new THREE.Color(0x8b7345), (dirt / 100) * 0.85)
+  }
+
+  /** точка у світі → локальна в клітці, і чи вона всередині */
+  local(world: THREE.Vector3, out: THREE.Vector3) {
+    out.set(world.x - this.root.position.x, world.y, world.z - this.root.position.z)
+    return Math.abs(out.x) <= this.dims.halfW && Math.abs(out.z) <= this.dims.halfD
+  }
+
+  get centerX() {
+    return this.root.position.x
+  }
+}
