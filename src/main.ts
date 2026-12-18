@@ -883,7 +883,8 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     if (!drag) return 'Нічого не тримаєш'
     if (drag.decor) {
       const A = areaOf(room)
-      return decorBlocker(apt.surfaces, apt.decor, drag.decor, t.at, (x, z, r) => !!A.blocked?.(x, z, r, 0))
+      const kind = drag.decor.kind
+      return decorBlocker(apt.surfaces, apt.decor, drag.decor, t.at, (x, z, r) => !!A.blocked?.(x, z, r, 0, kind))
     }
     const id = drag.id as PlaceId | 'ball'
     const def = heldDef(id)

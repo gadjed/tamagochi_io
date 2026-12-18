@@ -132,6 +132,9 @@ export class Apartment implements Place {
   scratchSpots: ScratchSpot[] = []
   private furnitureObs: Obstacle[] = []
   private legsObs: Obstacle[] = []
+  /** перешкоди мисок: автокормушка й фонтанчик ЗАМІНЮЮТЬ їх — мають право стояти саме тут */
+  private obsFood!: Obstacle
+  private obsWater!: Obstacle
   catBowl!: THREE.Mesh
   catWater!: THREE.Mesh
   /** групи мисок: ховаються, коли миску замінила техніка (автокормушка / фонтанчик) */
@@ -206,13 +209,16 @@ export class Apartment implements Place {
     const cat = [CAT_BOWL, CAT_WATER]
     return {
       levels: this.levels, ramps: [], spots: this.baseSpots, builtins: [], fixed: [], roam: true,
-      // на меблях заважає лише край поверхні (його перевіряє сам layout)
-      blocked: (x, z, r, lvl) => lvl === 0 && (
+      // на меблях заважає лише край поверхні (його перевіряє сам layout);
+      // kind — хто ставиться: фонтанчик і автокормушка ЗАМІНЮЮТЬ миски, тож саме на них їм і місце
+      blocked: (x, z, r, lvl, kind) => lvl === 0 && (
         this.baseBoxes.some((b) => inRect(b, x, z, r * 0.8)) ||
-        solidObs.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + r * 0.8) ||
+        solidObs.some((o) => !((o === this.obsFood && kind === 'feeder') || (o === this.obsWater && kind === 'fountain')) &&
+          Math.hypot(o.x - x, o.z - z) < o.r + r * 0.8) ||
         this.levels.slice(1).some((L) => inRect(L, x, z, r * 0.5)) ||
         doors.some((d) => Math.hypot(d.x - x, d.z - z) < r + 1.5) ||
-        cat.some((c) => Math.hypot(c.x - x, c.z - z) < r + 1.5)),
+        cat.some((c, i) => !((i === 0 && kind === 'feeder') || (i === 1 && kind === 'fountain')) &&
+          Math.hypot(c.x - x, c.z - z) < r + 1.5)),
     }
   }
 
@@ -590,8 +596,10 @@ export class Apartment implements Place {
     this.lidOpen = 0.9
   }
 
-  private obstacle(x: number, z: number, r: number) {
-    this.furnitureObs.push({ x, z, r })
+  private obstacle(x: number, z: number, r: number): Obstacle {
+    const o = { x, z, r }
+    this.furnitureObs.push(o)
+    return o
   }
 
   /** стіл чи ліжко на ніжках: під ним можна пройти */
@@ -758,8 +766,8 @@ export class Apartment implements Place {
     this.waterStation = wb
     this.add(at(wb, CAT_WATER.x, 0, CAT_WATER.z))
     this.add(at(box(mat(0xffd8a8, 1), 9, 0.05, 4), 32, 0.03, 52.5))
-    this.obstacle(CAT_BOWL.x, CAT_BOWL.z, 1.2)
-    this.obstacle(CAT_WATER.x, CAT_WATER.z, 1.2)
+    this.obsFood = this.obstacle(CAT_BOWL.x, CAT_BOWL.z, 1.2)
+    this.obsWater = this.obstacle(CAT_WATER.x, CAT_WATER.z, 1.2)
   }
 
   /** заповненість мисок котика; автокормушка і фонтанчик ЗАМІНЮЮТЬ миски — тоді їх не видно */
@@ -814,7 +822,7 @@ export class Apartment implements Place {
 }
 
 /** меш дрібнички: центр знизу, на поверхні */
-function decorMesh(kind: DecorKind) {
+export function decorMesh(kind: DecorKind) {
   const g = new THREE.Group()
   switch (kind) {
     case 'plate': {
@@ -874,12 +882,12 @@ function decorMesh(kind: DecorKind) {
       break
     }
     case 'feeder': {
-      // корпус-бункер із куполом, «віконце» із зерном і миска знизу
-      g.add(at(box(mat(0xffe8cc, 0.7), 1.5, 2.0, 1.3), 0, 1.0, -0.15))
-      g.add(at(cyl(mat(0xe8590c, 0.6), 0.55, 0.62, 0.3), 0, 2.1, -0.15))
-      g.add(at(box(mat(0x9a6b3f, 0.5), 0.6, 1.3, 0.06), 0, 1.05, 0.52))
-      g.add(at(cyl(mat(0xe03131, 0.5), 0.55, 0.65, 0.3), 0, 0.15, 0.85))
-      g.add(at(cyl(mat(0x9a6b3f, 1), 0.45, 0.45, 0.06), 0, 0.28, 0.85))
+      // корпус-бункер із куполом, «віконце» із зерном і миска знизу — фронтом до -Z, звідки підходить кіт
+      g.add(at(box(mat(0xffe8cc, 0.7), 1.5, 2.0, 1.3), 0, 1.0, 0.15))
+      g.add(at(cyl(mat(0xe8590c, 0.6), 0.55, 0.62, 0.3), 0, 2.1, 0.15))
+      g.add(at(box(mat(0x9a6b3f, 0.5), 0.6, 1.3, 0.06), 0, 1.05, -0.52))
+      g.add(at(cyl(mat(0xe03131, 0.5), 0.55, 0.65, 0.3), 0, 0.15, -0.85))
+      g.add(at(cyl(mat(0x9a6b3f, 1), 0.45, 0.45, 0.06), 0, 0.28, -0.85))
       break
     }
     case 'robot': {

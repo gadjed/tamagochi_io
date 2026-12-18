@@ -17,8 +17,8 @@ export interface Area {
   fixed: { x: number; z: number; r: number; lvl: number }[]
   /** квартира: поверхи — це підлога й поверхні меблів */
   roam?: boolean
-  /** зайнято меблями чи стіною (квартира); lvl — на якій поверхні */
-  blocked?(x: number, z: number, r: number, lvl: number): boolean
+  /** зайнято меблями чи стіною (квартира); lvl — на якій поверхні; kind — хто ставиться (фонтанчик/автокормушка — на місце мисок) */
+  blocked?(x: number, z: number, r: number, lvl: number, kind?: string): boolean
 }
 
 /** скільки відступати від краю поверху: щоб предмет не звисав */

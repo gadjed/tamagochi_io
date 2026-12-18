@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import * as THREE from 'three'
 import { inRect } from './brain'
 import { CatBrain } from './cat'
 import { DECOR, decorBlocker, defaultDecor, fallPath, type DecorItem } from './decor'
-import { Apartment } from './scene/apartment'
+import { Apartment, CAT_BOWL, CAT_WATER, decorMesh } from './scene/apartment'
 import { newGame, type Save } from './state'
 import { makeCat } from './cats'
 
@@ -90,4 +91,21 @@ describe('посуд у квартирі', () => {
       expect(DECOR[d.kind]).toBeDefined()
     }
   }))
+})
+
+describe('автокормушка і фонтанчик на килимку', () => {
+  it('техніка ставить просто на місце миски; инші речі — ні', () => {
+    expect(apt.area.blocked?.(CAT_BOWL.x, CAT_BOWL.z, 1.0, 0, 'feeder')).toBeFalsy()
+    expect(apt.area.blocked?.(CAT_WATER.x, CAT_WATER.z, 1.0, 0, 'fountain')).toBeFalsy()
+    // а от іграшку біля миски не поставити — кіт має підхід; автоkормушку — не на поїлку
+    expect(apt.area.blocked?.(CAT_BOWL.x, CAT_BOWL.z, 1.0, 0, 'mouse')).toBeTruthy()
+    expect(apt.area.blocked?.(CAT_WATER.x, CAT_WATER.z, 1.0, 0, 'feeder')).toBeTruthy()
+  })
+
+  it('автокормушка стоїть фронтом (віконцем і мискою) до -Z — звідки підходить кіт', () => {
+    const m = decorMesh('feeder')
+    m.updateMatrixWorld(true)
+    const box = new THREE.Box3().setFromObject(m)
+    expect(box.min.z).toBeLessThan(-1.0)
+  })
 })
