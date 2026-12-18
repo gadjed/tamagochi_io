@@ -81,6 +81,12 @@ export function via(pl: Place, x: number, z: number, tx: number, tz: number) {
 }
 
 /** виштовхує коло з прямокутника */
+/** пара тваринок на одному поверсі: розсуваємо, крім випадку, коли хтось у зоні (хатинка, двері) — там тісно, розштовхувати нічим */
+export function separatePair(a: Brain, b: Brain, pl: Place) {
+  if (zoneOf(pl, a.x, a.z) >= 0 || zoneOf(pl, b.x, b.z) >= 0) return
+  pushApart(a, b)
+}
+
 /** дві тваринки накладаються: відсуваємо, але нерухому майже не чіпаємо — пересувається той, хто рухається */
 export function pushApart(a: Brain, b: Brain) {
   const dx = b.x - a.x, dz = b.z - a.z
@@ -746,7 +752,11 @@ export class Brain {
     const onTop = this.place.roam && this.lvl > 0
     // у гамак — найрідніше місце, щоб перечекати переляк: застрибує в тканину
     if (!onTop && this.uses('hammock')) return this.start('flee', { tx: this.spots.hammock.x, tz: this.spots.hammock.z, lvl: 0, lift: HAMMOCK_REST_Y })
-    if (!onTop && this.uses('house') && !this.place.roam) return this.start('flee', { ...txz(turn(this.spots.house, 0, -0.1)) })
+    if (!onTop && this.uses('house') && !this.place.roam) {
+      // у хатинку тікають усі: кожна — на вільне місце всередині, а не в одну точку біля дверей
+      const inside = this.freeHutSpot()
+      return this.start('flee', inside ? txz(inside) : { ...txz(turn(this.spots.house, 0, -0.1)) })
+    }
     const hides = onTop ? [] : this.place.pois.filter((p) => p.hide)
     if (hides.length) {
       const p = hides.reduce((a, b) => (Math.hypot(a.x - this.x, a.z - this.z) < Math.hypot(b.x - this.x, b.z - this.z) ? a : b))
@@ -1441,11 +1451,26 @@ export class Brain {
     this.clampIn()
   }
 
+  /** вільне місце всередині хатинки («house») — не на тваринці, що вже там; null — якщо не знайшлось */
+  private freeHutSpot(): { x: number; z: number } | null {
+    const zone = this.place.zones.length === 1 ? this.place.zones[0] : null
+    if (!zone) return null
+    const m = 0.3
+    for (let i = 0; i < 8; i++) {
+      const x = rand(zone.minX + m, zone.maxX - m), z = rand(zone.minZ + m, zone.maxZ - m)
+      const taken = this.env.mates().some((o) => Math.hypot(o.x - x, o.z - z) < 0.5)
+      if (!taken) return { x, z }
+    }
+    return null
+  }
+
   /** точка, куди зайти, щоб обійти тваринку, що стоїть на шляху (на тому ж поверсі); інакше — сама ціль */
   private sideStep(gx: number, gz: number): { x: number; z: number } {
     const dx = gx - this.x, dz = gz - this.z
     const d = Math.hypot(dx, dz)
     if (d < 0.01) return { x: gx, z: gz }
+    // у хатинці й у дверях тісно: обійти нема де, тож тут тварини не розходяться (інакше в дверях глухий кут)
+    if (zoneOf(this.place, this.x, this.z) >= 0 || zoneOf(this.place, gx, gz) >= 0) return { x: gx, z: gz }
     const ux = dx / d, uz = dz / d
     for (const m of this.env.mates()) {
       if (m === this.partner || m.lvl !== this.lvl || m.y > 0 || m.climb) continue

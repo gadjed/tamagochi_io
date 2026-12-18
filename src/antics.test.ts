@@ -1,7 +1,7 @@
 // Витівки: тваринки й котики чухаються, витягуються, лежать на боці, перекидаються, стрибають,
 // вилизують зад (з цензурою) і одне одного. Перевіряємо правила, а не точні пози (їх видно лише в грі).
 import { describe, expect, it } from 'vitest'
-import { Brain, DIG_REACH, antics, pushApart, type FoodDrop, type HandInfo } from './brain'
+import { Brain, DIG_REACH, antics, pushApart, separatePair, zoneOf, type FoodDrop, type HandInfo } from './brain'
 import { CatBrain } from './cat'
 import { Apartment } from './scene/apartment'
 import { CageView } from './scene/cageView'
@@ -247,5 +247,30 @@ describe('тваринки обходять одна одну', () => {
     b.x = 0; b.z = 0
     const p = (a as unknown as { sideStep(x: number, z: number): { x: number; z: number } }).sideStep(3, 0)
     expect(Math.abs(p.z)).toBeGreaterThan(0.3)
+  })
+})
+
+describe('хатинка: тікають усі, а не лише одна', () => {
+  it('троє налякані тікають у хатинку — кожна заходить (із розштовхуванням, як у грі)', () => {
+    const s = newGame('hamster', 'А', seeded(11), undefined, 'f')
+    s.cages[0].size = 1
+    s.cages[0].owned = ['house', 'wheel', 'tunnel', 'ball']
+    for (let i = 0; i < 2; i++) s.pets.push(makePet(s, 'hamster', 'Х' + i, seeded(20 + i), { sex: i ? 'm' : 'f', cage: s.cages[0].id }))
+    const view = new CageView(s.cages[0])
+    const hooks = { ate() {}, poop() {}, say() {}, takeFood() {}, parted() {}, dig() {}, meet: () => 'sniff' as Meeting }
+    const brains: Brain[] = []
+    for (const p of s.pets) brains.push(new Brain(p, { view, foods: [], ballPos: null, mates: () => brains.filter((b) => b.p !== p), crowd: () => 0 }, hooks))
+    for (let trial = 0; trial < 3; trial++) {
+      const inside = brains.map(() => false)
+      brains.forEach((b, k) => { b.x = -3 + k * 0.6; b.z = 0; (b as unknown as { flee(h: HandInfo): void }).flee(idle) })
+      for (let i = 0; i < 2400; i++) {
+        for (const b of brains) b.update(0.05, idle)
+        for (let x = 0; x < brains.length; x++) for (let y = x + 1; y < brains.length; y++) {
+          if (brains[x].lvl === brains[y].lvl) separatePair(brains[x], brains[y], view)
+        }
+        brains.forEach((b, k) => { if (zoneOf(view, b.x, b.z) >= 0) inside[k] = true })
+      }
+      expect(inside.every(Boolean)).toBe(true)
+    }
   })
 })
