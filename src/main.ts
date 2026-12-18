@@ -1201,11 +1201,16 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   canvas.addEventListener('pointerup', release)
   canvas.addEventListener('pointercancel', release)
 
+  /** тваринка, яка зараз у руці: рука вміщає лише одну — іншу не піднімеш, доки не відпустиш */
+  const inHand = (): PetEnt | CatEnt | null =>
+    [...pets.values()].find((pe) => pe.brain.act.kind === 'held') ??
+    [...catEnts.values()].find((ce) => ce.brain.kind === 'held') ?? null
+
   function infoFor(pe: PetEnt): HandInfo {
     const held = pe.brain.act.kind === 'held'
     if (held && curCe) pe.brain.heldOver = curCe.view
     const here = curCe === pe.ce || held
-    const grab = grabPet === pe
+    const grab = grabPet === pe && !inHand()
     return {
       x: held ? (curCe ? local.x : pe.brain.x) : here ? local.x : 1e4,
       z: held ? (curCe ? local.z : pe.brain.z) : here ? local.z : 1e4,
@@ -1436,10 +1441,13 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     for (const ce of catEnts.values()) {
       const { cat: c, brain: cat, model } = ce
       const mine = catHover === ce
+      // рука вже несе іншу тваринку — цю не піднімаємо (та, що на руках, — тримаємо далі)
+      const hand = inHand()
+      const free = !hand || hand === ce
       cat.update(dt, {
         x: inRoom ? local.x : 1e4, z: inRoom ? local.z : 1e4, y: inRoom ? local.y : 0, speed, inRoom,
         // з предметом у руці котика не дражнимо
-        tool: drag ? 'carry' : ui.tool, pressed: pressed && (mine || cat.kind === 'held' || !overCat), overCat: mine, carry,
+        tool: drag ? 'carry' : ui.tool, pressed: pressed && free && (mine || cat.kind === 'held' || !overCat), overCat: mine, carry,
       })
       if (cat.kind === 'held' && !sound.catVoice('purr', 1, 2.5)) sound.play('purr', 1.2, 0.7)
       const catVol = loudness(room, cat.x, cat.z)
