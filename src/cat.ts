@@ -4,7 +4,7 @@ import { inRect, pushOut, randomPoint, type Brain, type Place, type Rect } from 
 import { NavGrid } from './nav'
 import { Apartment, CAT_BOWL, CAT_WATER, edgeOf, type Perch } from './scene/apartment'
 import { DECOR, DISHES, type DecorKind } from './decor'
-import { CAT_POOP_SEC, CAT_TOYS, GEAR_SPOT, isKitten, toyLove } from './cats'
+import { CAT_POOP_SEC, CAT_TOYS, GEAR_SPOT, catScale, isKitten, toyLove } from './cats'
 import { clamp } from './sim'
 import type { Cat } from './state'
 
@@ -166,11 +166,14 @@ export class CatBrain {
     }
   }
 
-  /** куди зістрибнути з меблів: до from, а якщо там тваринка — у вільне місце поруч */
+  /** куди зістрибнути з меблів: до from, а якщо там тваринка — у вільне місце поруч; і не на іншого котика */
   private landing(p: Perch) {
     const clear = CAT_GENTLE_DIST * 0.8 + 2.5
     const floor = this.env.roamers().filter((b) => b.lvl === 0)
-    const ok = (x: number, z: number) => this.nav.free(x, z) && floor.every((b) => Math.hypot(b.x - x, b.z - z) >= clear)
+    const cats = (this.env.others?.() ?? []).filter((o) => !o.jumping && o.perch === null && o.kind !== 'held')
+    const ok = (x: number, z: number) => this.nav.free(x, z) &&
+      floor.every((b) => Math.hypot(b.x - x, b.z - z) >= clear) &&
+      cats.every((o) => Math.hypot(o.x - x, o.z - z) >= 1.4)
     if (ok(p.from.x, p.from.z)) return p.from
     for (const r of [2, 3.5, 5, 6.5]) {
       for (let k = 0; k < 16; k++) {
@@ -861,6 +864,38 @@ export class CatBrain {
     }
     this.move(dt)
     this.keepGentle()
+    this.separateCats()
+  }
+
+  /** коти не проходять крізь одного одного: на одній поверхні мʼяко розштовхуються */
+  private separateCats() {
+    if (this.jump || this.kind === 'held') return
+    const others = this.env.others?.()
+    if (!others?.length) return
+    const mine = catScale(this.cat)
+    for (let it = 0; it < 3; it++) {
+      let mx = 0, mz = 0
+      for (const o of others) {
+        // лише на тій самій поверхні (обидва на підлозі чи обидва на тих самих меблях); на руках — не заважає
+        if (o === this || o.kind === 'held' || this.perch !== o.perch || Math.abs(o.y - this.y) > 1) continue
+        const dx = this.x - o.x, dz = this.z - o.z
+        const d = Math.hypot(dx, dz)
+        const min = 0.6 * (mine + catScale(o.cat))
+        if (d >= min) continue
+        if (d <= 0.001) {
+          // точне накладання (щойно народились чи всі на лежанці) — кожна пара розходиться у свій бік
+          const a = ((this.cat.id * 7 + o.cat.id * 13) % 16) * Math.PI / 8
+          mx += Math.cos(a) * min
+          mz += Math.sin(a) * min
+          continue
+        }
+        mx += (dx / d) * (min - d)
+        mz += (dz / d) * (min - d)
+      }
+      if (Math.abs(mx) < 1e-6 && Math.abs(mz) < 1e-6) break
+      this.x += mx
+      this.z += mz
+    }
   }
 
   /** на яку поверхню над підлогою вказує курсор */

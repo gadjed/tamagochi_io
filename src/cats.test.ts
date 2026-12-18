@@ -193,6 +193,33 @@ describe('котики', () => {
     expect(Math.hypot(ate!.x - feeder.x, ate!.z - (feeder.z - 2.6))).toBeLessThan(2.5)
     expect(Math.hypot(ate!.x - CAT_BOWL.x, ate!.z - CAT_BOWL.z)).toBeGreaterThan(5)
   }))
+
+  it('коти не проходять крізь одного одного: розштовхуються навіть якщо народились в одній точці', () => withRandom(51, () => {
+    const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    s.cats.push(makeCat(s.nextId++, Math.random, 'm'), makeCat(s.nextId++, Math.random, 'f'))
+    const apt = new Apartment()
+    apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+    const brains: CatBrain[] = []
+    for (const c of s.cats) {
+      const b = new CatBrain(c, { place: apt, bowls: s.catBowls, roamers: () => [], cages: () => [], others: () => brains.filter((x) => x.cat.id !== c.id) })
+      b.x = 14; b.z = 30
+      brains.push(b)
+    }
+    // обидва коти рівно в одній точці — через кілька тіків мають розійтися
+    for (let i = 0; i < 3; i++) for (const b of brains) b.update(0.05, noHand)
+    expect(Math.hypot(brains[0].x - brains[1].x, brains[0].z - brains[1].z)).toBeGreaterThan(1.0)
+    // і, бігаючи квартирою, вони й далі не перекриваються (кадри зі стрибком — поза увагою)
+    for (let i = 0; i < 6000; i++) {
+      const pre = [brains[0].jumping, brains[1].jumping]
+      s.catBowls.bowl = 100; s.catBowls.water = 100
+      s.cats[0].stats.bowel = 0; s.cats[1].stats.bowel = 0
+      for (const b of brains) b.update(0.05, noHand)
+      const settled = brains[0].perch === null && brains[1].perch === null && !brains[0].jumping && !brains[1].jumping
+      if (settled && !pre[0] && !pre[1]) {
+        expect(Math.hypot(brains[0].x - brains[1].x, brains[0].z - brains[1].z)).toBeGreaterThan(0.5)
+      }
+    }
+  }))
 })
 
 describe('котячі технології', () => {
