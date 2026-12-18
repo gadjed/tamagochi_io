@@ -1112,6 +1112,13 @@ export class Brain {
     this.heading += diff * (1 - Math.exp(-10 * dt))
   }
 
+  /** довга вісь гамака (у меші це X, з урахуванням повороту): півосі, ближча до поточної орієнтації — щоб не крутитися на 180° */
+  private hammockAxis() {
+    const axis = Math.PI / 2 + ((this.spots.hammock.rot ?? 0) * Math.PI) / 2
+    const diff = (a: number) => Math.abs(Math.atan2(Math.sin(a - this.heading), Math.cos(a - this.heading)))
+    return diff(axis) <= diff(axis + Math.PI) ? axis : axis + Math.PI
+  }
+
   /** переселили в іншу клітку: забути все, що стосувалося старої */
   moveTo(env: Env, x: number, z: number) {
     if (this.act.partner) this.act.partner.decide()
@@ -1258,7 +1265,12 @@ export class Brain {
     }
     if (d < 0.01) return
     const step = Math.min(d, pace * dt)
-    this.face(gx, gz, dt)
+    // підходять до гамака: повертаються лежати вздовж його довгої вісі, а не поперек
+    if (a.lift !== undefined && d < 1.2) {
+      const want = this.hammockAxis()
+      const df = Math.atan2(Math.sin(want - this.heading), Math.cos(want - this.heading))
+      this.heading += df * (1 - Math.exp(-10 * dt))
+    } else this.face(gx, gz, dt)
     this.x += (dx / d) * step
     this.z += (dz / d) * step
     this.speed = pace
