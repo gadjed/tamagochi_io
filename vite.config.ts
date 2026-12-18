@@ -1,9 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
+import { createAccountStore } from './server/store.ts'
+import { createApi } from './server/api.ts'
 
 /** версія з package.json; читаємо щоразу — після git pull сервер одразу каже нову */
 const readVersion = () => (JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }).version
+
+/** каталог даних акаунтів: поруч із проєктом, у data/ (у .gitignore) */
+const DATA_DIR = fileURLToPath(new URL('./data', import.meta.url))
 
 /** /version.json — версія, яку зараз віддає сервер. Клієнт порівнює її зі своєю і просить оновити сторінку */
 function versionFile(): Plugin {
@@ -32,7 +37,18 @@ function versionFile(): Plugin {
   }
 }
 
+/** /api/* — акаунти для збереження прогресу (працює і в dev, і в preview) */
+function accountsApi(): Plugin {
+  const store = createAccountStore(DATA_DIR)
+  const api = createApi(store)
+  return {
+    name: 'accounts-api',
+    configureServer(server) { server.middlewares.use(api) },
+    configurePreviewServer(server) { server.middlewares.use(api) },
+  }
+}
+
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(readVersion()) },
-  plugins: [versionFile()],
+  plugins: [versionFile(), accountsApi()],
 })

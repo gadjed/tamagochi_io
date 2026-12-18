@@ -174,3 +174,12 @@ button.wide { width: 100%; padding: 12px; }
 .release button.wide { width: 100%; margin-top: 10px; }
 .update-bar { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 50; display: flex; gap: 10px; align-items: center;
   padding: 10px 14px; border-radius: 14px; background: #fffaf3; box-shadow: 0 6px 24px rgba(0,0,0,.22); font-size: 14px; }
+
+/* акаунт: вхід на стартовому екрані та вікно «створити акаунт» */
+.account-row { margin-top: 14px; padding-top: 12px; border-top: 1px dashed #e6d5be; display: grid; gap: 8px; justify-items: center; }
+.account-row button.link { background: none; padding: 0; font-size: 13px; opacity: .8; text-decoration: underline; }
+.account-row .login { display: flex; gap: 6px; width: 100%; }
+.account-row .login input { flex: 1; min-width: 0; padding: 10px 12px; border-radius: 12px; border: 2px solid #eee0cc; font: inherit; user-select: text; -webkit-user-select: text; }
+.account .card input[type=email] { width: 100%; padding: 12px; border-radius: 12px; border: 2px solid #eee0cc; font: inherit; text-align: center; margin: 12px 0; user-select: text; -webkit-user-select: text; }
+.account .card button.wide { width: 100%; margin-top: 8px; }
+.account .card .account-err { margin: 0 0 8px; font-size: 13px; text-align: center; }

@@ -2,6 +2,7 @@ import {
   CAGE_PRICE, CAGE_STYLES, CAPACITY, cookResult, EXPAND_PRICE, FOODS, INGREDIENTS, itemFits, ITEMS, MAX_CAGES, MAX_PETS,
   RECIPES, SPECIES, TABLE_STYLES, TIER_PRICE, type FoodId, type ItemId, type Species,
 } from './config'
+import { isValidEmail } from './account'
 import type { Tool } from './scene/hand'
 import { ACHIEVEMENTS, type AchievementProgress, DAILY, type GoalEvent } from './goals'
 import { describeLook, rollLook, type Look } from './look'
@@ -73,6 +74,8 @@ const swatches = (l: Look) =>
 export function startScreen(
   onStart: (species: Species, name: string, look: Look, sex: Sex) => void,
   onPreview: (species: Species, look: Look) => void,
+  /** вхід за акаунтом (лише пошта, без пароля): кидає помилку, якщо збереження не знайдено */
+  onLogin?: (email: string) => Promise<void>,
 ) {
   const root = $('#start')
   root.hidden = false
@@ -98,6 +101,15 @@ export function startScreen(
       </div>
       <input id="pet-name" maxlength="20" placeholder="Як назвемо?" />
       <button id="go" class="primary">Оселити</button>
+      ${onLogin ? `
+      <div class="account-row">
+        <button id="login-toggle" class="link">📧 Вже маєте акаунт? Увійти</button>
+        <div id="login-form" class="login" hidden>
+          <input id="login-email" type="email" placeholder="ваша пошта" maxlength="254" aria-label="Пошта" />
+          <button id="login-go" class="primary">Увійти</button>
+        </div>
+        <small id="login-err" class="warn" hidden></small>
+      </div>` : ''}
     </div>`
   let species: Species = 'hamster'
   let sex: Sex = 'f'
@@ -128,6 +140,38 @@ export function startScreen(
   }
   $('#go').onclick = go
   input.onkeydown = (e) => { if (e.key === 'Enter') go() }
+  if (onLogin) {
+    const form = $('#login-form')
+    const errEl = $('#login-err')
+    const mail = $<HTMLInputElement>('#login-email')
+    $('#login-toggle').onclick = () => {
+      form.hidden = !form.hidden
+      errEl.hidden = true
+      if (!form.hidden) mail.focus()
+    }
+    const enter = async () => {
+      const email = mail.value.trim()
+      if (!isValidEmail(email)) {
+        errEl.textContent = 'Введи пошту, з якою грав'
+        errEl.hidden = false
+        return
+      }
+      errEl.hidden = true
+      const btn = $<HTMLButtonElement>('#login-go')
+      btn.disabled = true
+      try {
+        await onLogin(email)
+        root.hidden = true
+      } catch (e) {
+        errEl.textContent = e instanceof Error ? e.message : 'Не вийшло увійти — спробуй пізніше'
+        errEl.hidden = false
+      } finally {
+        btn.disabled = false
+      }
+    }
+    $('#login-go').onclick = () => void enter()
+    mail.onkeydown = (e) => { if (e.key === 'Enter') void enter() }
+  }
   $('#look-desc').textContent = describeLook(look)
   onPreview(species, look)
 }

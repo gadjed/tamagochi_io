@@ -25,11 +25,15 @@ import {
 import { conceive, crowdDrift, dueNow, giveBirth, meet, relKey, type Meeting } from './social'
 import { sound, type Voice } from './sound'
 import {
-  cageBlocker, cageById, canPay, load, makeCage, makePet, makeRoom, newGame, pay, persist, SCOOP_CAP, scoopLoad, wipe,
+  cageBlocker, cageById, canPay, load, makeCage, makePet, makeRoom, migrate, newGame, pay, persist, SCOOP_CAP, scoopLoad, wipe,
   type Cage, type Cat, type Pet, type Save,
 } from './state'
 import { petIcon, startScreen, UI } from './ui'
 import { markReleaseSeen, needsReleaseModal, promiseRestartBonus, releaseModal, takeRestartBonus, watchServerVersion } from './release'
+import {
+  ACCOUNT_BONUS, accountModal, createAccount, getAccount, lastPrompted, loadAccount, markPrompted, setAccount,
+  shouldPrompt, syncSave, SYNC_INTERVAL,
+} from './account'
 
 const canvas = document.querySelector<HTMLCanvasElement>('#scene')!
 const world = new World(canvas)
@@ -66,6 +70,22 @@ else {
       run(s, true, bonus ? (g) => g.ui.toast(`🎁 Бонус за новий старт: +${bonus} 🪙. Загляни в магазин — там котики!`) : undefined)
     },
     (species, look) => preview.show(species, look),
+    async (email) => {
+      // вхід без пароля: шукаємо на сервері збереження гравця за цією поштою
+      const loaded = await loadAccount(email)
+      if (!loaded) throw new Error('За цією поштою ще немає збереженої гри')
+      setAccount(email)
+      preview.stop()
+      const s = migrate(loaded)
+      if (needsReleaseModal(s.ver)) {
+        releaseModal(
+          () => { wipe(); promiseRestartBonus(); location.reload() },
+          () => run(s),
+        )
+      } else {
+        run(s)
+      }
+    },
   )
 }
 // гра зберігається сама при закритті сторінки (pagehide), тож оновлювати можна будь-коли
@@ -1638,6 +1658,32 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     }
   })
   addEventListener('pagehide', save)
+
+  // акаунт: є — раз на хвилину шлемо стан на сервер; нема — раз на годину нагадуємо створити (бонус +100 🪙)
+  if (persistent) {
+    setInterval(() => {
+      if (resetting) return
+      const email = getAccount()
+      if (email) {
+        void syncSave(email, s)
+        return
+      }
+      if (!shouldPrompt(Date.now(), lastPrompted(), false)) return
+      markPrompted()
+      accountModal(async (em) => {
+        const info = await createAccount(em)
+        setAccount(em)
+        if (info.created) {
+          s.coins += ACCOUNT_BONUS
+          ui.toast(`☁️ Акаунт створено: +${ACCOUNT_BONUS} 🪙. Прогрес тепер зберігається на сервері`)
+        } else {
+          ui.toast('☁️ Акаунт підключено: прогрес зберігається на сервері')
+        }
+        save()
+        void syncSave(em, s)
+      }, () => {})
+    }, SYNC_INTERVAL)
+  }
 
   const game: Game = {
     s, pets, cages, world, ui, cats: () => [...catEnts.values()].map((c) => c.brain),
