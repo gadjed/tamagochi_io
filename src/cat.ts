@@ -9,7 +9,7 @@ import { clamp } from './sim'
 import type { Cat } from './state'
 
 export type CatKind = 'idle' | 'walk' | 'sit' | 'groom' | 'sleep' | 'eat' | 'drink' | 'watch' | 'play' | 'petted' | 'beg' | 'feather'
-  | 'perch' | 'down' | 'scratch' | 'knock' | 'flee' | 'held' | 'swipe' | 'toy' | 'court' | 'poop'
+  | 'perch' | 'down' | 'scratch' | 'knock' | 'flee' | 'held' | 'swipe' | 'toy' | 'court' | 'poop' | 'zoom'
 
 /** пустощі котика — для підказок і звуків */
 export type CatEvent =
@@ -21,6 +21,8 @@ export type CatEvent =
   | { kind: 'scolded' }
   /** погрався іграшкою (мишка, клубок) */
   | { kind: 'toy'; name: string; fav: boolean }
+  /** зловив тигидика: шалено ганяє по квартирі */
+  | { kind: 'zoom' }
   /** котик і кішечка муркочуть одне до одного 💕 */
   | { kind: 'court'; with: number }
   /** справив потреби: у лотку чи просто на підлозі */
@@ -231,6 +233,7 @@ export class CatBrain {
   private toyHits = 0
   private toyBored = false
   private courtCd = 40
+  private zoomCd = 30
   private partner: CatBrain | null = null
 
   /** тваринка злякалась: котик облишає гру й не пристає до неї якийсь час */
@@ -337,6 +340,8 @@ export class CatBrain {
     if (toys.length && this.toyCd <= 0 && st.energy > 20) {
       opts.push(['toy', ((this.kitten ? 45 : 12) + (100 - st.fun) * 0.3) * (love > 1 ? 1.4 : 0.6)])
     }
+    // тигидик: коли є енергія — раптове шалене ганяння по квартирі; від нудьги частіше
+    if (this.zoomCd <= 0 && st.energy > 45) opts.push(['zoom', (this.kitten ? 18 : 10) + (st.fun < 40 ? 8 : 0)])
     // кошеня тримається біля мами
     if (this.kitten && this.momBrain()) opts.push(['walk', 25])
     const mate = this.courtCd <= 0 ? this.env.mate?.() : undefined
@@ -406,6 +411,7 @@ export class CatBrain {
         this.toyBored = !fav && Math.random() < 0.35
         return this.start('toy', { tx: toy.x, tz: toy.z, dur: fav ? rand(10, 16) : this.toyBored ? 1.5 : rand(3, 6), phase: 'go' })
       }
+      case 'zoom': return this.startZoom()
       case 'court': {
         const m = this.env.mate?.()
         if (!m) return this.start('idle', { dur: 2 })
@@ -502,6 +508,29 @@ export class CatBrain {
     return this.start('poop', { dur: 2.6 })
   }
 
+  /** наступний ривок тигидика: ціль подалі, щоб саме «носився по квартирі» */
+  private zoomLeg() {
+    let tx = this.tx, tz = this.tz
+    for (let i = 0; i < 12; i++) {
+      const p = randomPoint(this.env.place, 0, 3)
+      tx = p.x + rand(-2, 2); tz = p.z + rand(-2, 2)
+      if (this.nav.free(tx, tz) && Math.hypot(tx - this.x, tz - this.z) > 3) break
+    }
+    this.tx = tx; this.tz = tz
+    this.phase = 'go'
+    this.route = []
+    this.routeFor = { x: NaN, z: NaN }
+    this.stuckAt = { x: this.x, z: this.z, t: 0 }
+  }
+
+  /** тигидик — раптове шалене ганяння: ривок за ривком по всій квартирі */
+  private startZoom() {
+    this.zoomCd = rand(120, 240)
+    this.env.event?.({ kind: 'zoom' })
+    this.start('zoom', { dur: rand(5, 9), phase: 'go' })
+    this.zoomLeg()
+  }
+
   update(dt: number, h: CatHand) {
     const st = this.cat.stats
     this.t += dt
@@ -515,6 +544,7 @@ export class CatBrain {
     this.knockCd -= dt
     this.toyCd -= dt
     this.courtCd -= dt
+    this.zoomCd -= dt
     if (this.perch) this.perchT += dt
     st.satiety = clamp(st.satiety - 0.045 * dt)
     st.hydration = clamp(st.hydration - 0.055 * dt)
@@ -648,7 +678,8 @@ export class CatBrain {
           const z = box ? box.z + rand(-0.2, 0.2) : this.z
           this.env.event?.({ kind: 'poop', inLitter: !!box, x, z })
           if (box) {
-            // у лоток — а потім вмивається, як справжній котик
+            // у лоток — а потім вмивається, як справжній котик; іноді — одразу тигидик
+            if (this.zoomCd <= 0 && st.energy > 45 && Math.random() < 0.3) return this.startZoom()
             this.groomVar = 0
             this.start('groom', { dur: rand(4, 7) })
           } else {
@@ -745,6 +776,14 @@ export class CatBrain {
         }
         if (this.t > this.dur + 6) this.decide()
         else if (this.t > this.dur && this.phase === 'do') this.decide()
+        break
+      }
+      case 'zoom': {
+        st.fun = clamp(st.fun + 6 * dt)
+        st.energy = clamp(st.energy - 1.2 * dt)
+        // виснажився — піти відпочине; добіг до точки — одразу наступний ривок
+        if (st.energy < 20 || this.t > this.dur) { this.decide(); break }
+        if (this.phase === 'do') this.zoomLeg()
         break
       }
       case 'court': {
@@ -980,7 +1019,8 @@ export class CatBrain {
       this.route = []
       if (this.kind === 'walk') return this.decide()
       this.phase = 'do'
-      if (this.kind !== 'play') this.t = 0
+      // у тигидика t — на всю ганяню, а не на кожен ривок
+      if (this.kind !== 'play' && this.kind !== 'zoom') this.t = 0
     }
     if (!wp) return arrived()
     const dx = wp.x - this.x, dz = wp.z - this.z
@@ -995,7 +1035,7 @@ export class CatBrain {
       }
       this.stuckAt = { x: this.x, z: this.z, t: 0 }
     }
-    const pace = this.kind === 'feather' ? 7 : this.kind === 'flee' ? 6.5 : this.kind === 'play' ? 3.2 : 3.6
+    const pace = this.kind === 'zoom' ? 8.5 : this.kind === 'feather' ? 7 : this.kind === 'flee' ? 6.5 : this.kind === 'play' ? 3.2 : 3.6
     const step = Math.min(d, pace * dt)
     this.face(wp.x, wp.z, dt)
     this.x += (dx / d) * step
@@ -1062,6 +1102,7 @@ export class CatBrain {
     if (this.kind === 'play') return this.phase === 'do' ? '🧶' : null
     if (this.kind === 'petted') return '😻'
     if (this.kind === 'flee') return '😾'
+    if (this.kind === 'zoom') return '💨'
     if ((this.kind === 'knock' || this.kind === 'swipe') && this.phase === 'do') return '😼'
     if (this.kind === 'sleep' && this.phase === 'do') return '💤'
     if (this.kind === 'beg') return this.env.bowls.bowl <= 3 ? '🍽️' : '💧'
@@ -1085,7 +1126,7 @@ export class CatBrain {
     if (this.kind === 'scratch' && this.spot === -1) return 'scratch'
     if (this.kind === 'swipe') return 'sit'
     if (this.kind === 'perch' || this.kind === 'down') return 'sit'
-    if (this.kind === 'flee') return 'walk'
+    if (this.kind === 'flee' || this.kind === 'zoom') return 'walk'
     if (this.kind === 'held') return 'held'
     return this.kind === 'feather' ? 'play' : this.kind
   }

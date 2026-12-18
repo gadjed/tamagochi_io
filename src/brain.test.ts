@@ -236,6 +236,35 @@ describe('котик не застрягає', () => {
   }))
 })
 
+describe('тигидик', () => {
+  it('котик раптово зловлює тигидика: шалено ганяє по квартирі, виснажується — і відпочиває', () => withRandom(91, () => {
+    const s = newGame('hamster', 'К', Math.random, undefined, 'f')
+    const apt = new Apartment()
+    apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+    const events: string[] = []
+    const cat = new CatBrain(catOf(s), { bowls: s.catBowls, place: apt, roamers: () => [], cages: () => [], event: (e) => events.push(e.kind) })
+    cat.cat.stats.energy = 100
+    let zoomFrames = 0, fastFrames = 0, zoomDist = 0
+    let px = cat.x, pz = cat.z
+    for (let i = 0; i < 20000; i++) {
+      s.catBowls.bowl = 100; s.catBowls.water = 100
+      cat.update(0.05, { x: 1e4, z: 1e4, speed: 0, inRoom: false, tool: 'hand', pressed: false, overCat: false })
+      if (cat.kind === 'zoom') {
+        zoomFrames++
+        if (cat.speed >= 7) fastFrames++
+        zoomDist += Math.hypot(cat.x - px, cat.z - pz)
+      }
+      px = cat.x; pz = cat.z
+      if (cat.y < 0.01) for (const w of apt.boxes) expect(inRect(w, cat.x, cat.z, -0.05)).toBe(false)
+    }
+    expect(events).toContain('zoom')
+    expect(zoomFrames).toBeGreaterThan(0)
+    expect(fastFrames).toBeGreaterThan(0)
+    // справді «носився по квартирі»: набігав чимало метрів
+    expect(zoomDist).toBeGreaterThan(50)
+  }))
+})
+
 describe('котик-бешкетник', () => {
   it('за пів години стрибає на меблі, дере диван, скидає вазон — і нікого не кривдить', () => withRandom(33, () => {
     const s = newGame('hamster', 'К', Math.random, undefined, 'f')

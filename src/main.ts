@@ -613,6 +613,10 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
           : `😺 ${n} ганяє: ${e.name.toLowerCase()}`)
         if (e.fav) sound.play('purr', 1, v * 0.5)
         break
+      case 'zoom':
+        sound.catVoice('meow', v * 0.7, 8)
+        once('zoom:' + ce.cat.id, `💨 ${n} зловив тигидика — шалено ганяє по квартирі!`)
+        break
       case 'court': {
         const f = catEnts.get(e.with)
         if (!f) break

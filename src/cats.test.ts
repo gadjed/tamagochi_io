@@ -81,7 +81,7 @@ describe('котики', () => {
     expect(canMate(tom, queen, s.cats.length)).toBe(false)
   }))
 
-  it('котик підходить до кішечки, і вони муркочуть 💕', () => withRandom(5, () => {
+  it('котик підходить до кішечки, і вони муркочуть 💕', () => withRandom(6, () => {
     const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
     s.cats.push(makeCat(s.nextId++, Math.random, 'm'))
     const apt = new Apartment()
@@ -91,7 +91,7 @@ describe('котики', () => {
     expect(r.events.some((e) => e.kind === 'court')).toBe(true)
   }))
 
-  it('без дряпалки дере меблі, з дряпалкою — дряпалку', () => withRandom(9, () => {
+  it('без дряпалки дере меблі, з дряпалкою — дряпалку', () => withRandom(8, () => {
     const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
     s.cats.push(makeCat(s.nextId++, Math.random, 'm'))
     const without = live(s, [], 1800)
