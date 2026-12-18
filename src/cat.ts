@@ -9,6 +9,8 @@ import { clamp } from './sim'
 import type { Cat } from './state'
 
 export type CatKind = 'idle' | 'walk' | 'sit' | 'groom' | 'sleep' | 'eat' | 'drink' | 'watch' | 'play' | 'petted' | 'beg' | 'feather'
+  /** витівки: чухається, вилизує зад (з цензурою), витягується, вигинає спину, перекидається, лежить на боці; лиже іншого котика */
+  | 'itch' | 'rearLick' | 'stretch' | 'arch' | 'roll' | 'lieSide' | 'lick'
   | 'perch' | 'down' | 'scratch' | 'knock' | 'flee' | 'held' | 'swipe' | 'toy' | 'court' | 'poop' | 'zoom' | 'fight'
 
 /** пустощі котика — для підказок і звуків */
@@ -238,6 +240,7 @@ export class CatBrain {
   private toyHits = 0
   private toyBored = false
   private courtCd = 40
+  private lickCd = 30
   private zoomCd = 30
   private partner: CatBrain | null = null
   private fightCd = 120
@@ -281,6 +284,19 @@ export class CatBrain {
 
   private momBrain() {
     return this.cat.mom !== undefined ? this.env.others?.().find((b) => b.cat.id === this.cat.mom) : undefined
+  }
+
+  /** котик підійшов і вилизує: сусід відповідає — теж лиже його */
+  answerLick(from: CatBrain) {
+    if (this.kind === 'held' || this.perch || this.jump) return
+    this.start('lick', { dur: from.dur, phase: 'do' })
+    this.partner = from
+    this.face(from.x, from.z, 1)
+  }
+
+  /** цензура: зад прикрито розмиттям, поки котик його вилизує */
+  get censored() {
+    return this.kind === 'rearLick'
   }
 
   /** котик підійшов і муркоче: кішечка відповідає — дивиться на нього */
@@ -359,6 +375,14 @@ export class CatBrain {
       !(r.kind === 'fight' && r.phase === 'do')
   }
 
+  /** котик на підлозі поруч, якого можна вилизати: не спить, не на руках, не біжить, не б'ється */
+  private lickPartner() {
+    const busy: string[] = ['held', 'flee', 'sleep', 'court', 'fight', 'zoom', 'play', 'poop', 'lick']
+    return (this.env.others?.() ?? [])
+      .filter((o) => o !== this && !o.perch && !o.jumping && !busy.includes(o.kind) && Math.hypot(o.x - this.x, o.z - this.z) < 4)
+      .sort((a, b) => Math.hypot(a.x - this.x, a.z - this.z) - Math.hypot(b.x - this.x, b.z - this.z))[0]
+  }
+
   /** дорослий кіт поруч, з яким можна влаштувати бійки — найближчий */
   private rivalNear() {
     const list = (this.env.others?.() ?? []).filter((o) => o !== this && this.fightReady(o) &&
@@ -392,6 +416,10 @@ export class CatBrain {
     if (this.kitten && this.momBrain()) opts.push(['walk', 25])
     const mate = this.courtCd <= 0 ? this.env.mate?.() : undefined
     if (mate) opts.push(['court', 18])
+    // витівки: почухатися, витягнутися, вигнути спину, перекинутися, полежати на боці
+    opts.push(['itch', 3], ['rearLick', 2], ['stretch', 2], ['arch', 2], ['roll', 1])
+    if (st.energy > 30) opts.push(['lieSide', 2])
+    if (this.lickCd <= 0 && this.lickPartner()) opts.push(['lick', 3])
     // бійка: дорослі коти іноді сваряться — якщо поруч є з ким посваритися
     if (this.fightCd <= 0 && !this.kitten && st.energy > 40 && this.rivalNear()) opts.push(['fight', 10])
     if (st.energy < 50) opts.push(['sleep', (60 - st.energy) * 2])
@@ -460,6 +488,19 @@ export class CatBrain {
         return this.start('toy', { tx: toy.x, tz: toy.z, dur: fav ? rand(10, 16) : this.toyBored ? 1.5 : rand(3, 6), phase: 'go' })
       }
       case 'zoom': return this.startZoom()
+      case 'itch': return this.start('itch', { dur: rand(3, 5) })
+      case 'rearLick': return this.start('rearLick', { dur: rand(3, 5) })
+      case 'stretch': return this.start('stretch', { dur: rand(2, 3) })
+      case 'arch': return this.start('arch', { dur: rand(2, 3) })
+      case 'roll': return this.start('roll', { dur: rand(2.5, 3.5) })
+      case 'lieSide': return this.start('lieSide', { dur: rand(6, 12) })
+      case 'lick': {
+        const m = this.lickPartner()
+        if (!m) return this.start('idle', { dur: 2 })
+        this.lickCd = rand(50, 100)
+        this.partner = m
+        return this.start('lick', { tx: m.x, tz: m.z, dur: 5, phase: 'go' })
+      }
       case 'court': {
         const m = this.env.mate?.()
         if (!m) return this.start('idle', { dur: 2 })
@@ -600,6 +641,7 @@ export class CatBrain {
     this.knockCd -= dt
     this.toyCd -= dt
     this.courtCd -= dt
+    this.lickCd -= dt
     this.zoomCd -= dt
     this.fightCd -= dt
     if (this.perch) this.perchT += dt
@@ -862,6 +904,22 @@ export class CatBrain {
           this.partner = null
           this.decide()
         }
+        break
+      }
+      case 'lick': {
+        const m = this.partner
+        if (!m) { this.decide(); break }
+        if (this.phase === 'go') {
+          // підходить збоку, не впритул
+          const dx = this.x - m.x, dz = this.z - m.z, d = Math.hypot(dx, dz) || 1
+          this.tx = m.x + (dx / d) * 0.9
+          this.tz = m.z + (dz / d) * 0.9
+          if (this.t > 20) this.decide()
+          break
+        }
+        this.face(m.x, m.z, dt)
+        if (m.kind !== 'lick') m.answerLick(this)
+        if (this.t > this.dur) { this.partner = null; this.decide() }
         break
       }
       case 'fight': {

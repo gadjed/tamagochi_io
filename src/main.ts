@@ -1361,6 +1361,35 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     }
   }
 
+  /** цензура: розмиття над задом, поки тваринка чи котик його вилизує (як у The Sims) */
+  const censors = new Map<object, HTMLDivElement>()
+  function syncCensor(who: { censored: boolean }, root: THREE.Object3D) {
+    let el = censors.get(who)
+    if (!who.censored) {
+      if (el) { el.remove(); censors.delete(who) }
+      return
+    }
+    if (!el) {
+      el = document.createElement('div')
+      el.className = 'sims-blur censor'
+      document.body.append(el)
+      censors.set(who, el)
+    }
+    // зад — це дві третини тіла назад від центра; розмиття центроване на ньому
+    tmpV.set(0, 0.3, -0.45)
+    root.localToWorld(tmpV).project(world.view)
+    el.hidden = tmpV.z > 1
+    const r = Math.max(26, innerHeight * 0.045)
+    el.style.left = `${(tmpV.x * 0.5 + 0.5) * innerWidth}px`
+    el.style.top = `${(-tmpV.y * 0.5 + 0.5) * innerHeight}px`
+    el.style.width = el.style.height = `${r * 2}px`
+  }
+
+  function syncCensors() {
+    for (const pe of pets.values()) syncCensor(pe.brain, pe.model.root)
+    for (const ce of catEnts.values()) syncCensor(ce.brain, ce.model.root)
+  }
+
   function placeLabels() {
     for (const ce of cages.values()) {
       const v = viewOf(ce)
@@ -1645,6 +1674,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     for (const ce of areas()) separate(ce)
     births()
     placeBlurs()
+    syncCensors()
     updateCats(dt)
 
     // котячі технології: фонтанчик і автокормушка тримають миски, робот прибирає підлогу

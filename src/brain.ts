@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { HAMMOCK_REST_Y, interests, SPECIES, turn, type FoodId, type ItemId, type Spots } from './config'
+import { HAMMOCK_REST_Y, interests, SPECIES, turn, type FoodId, type ItemId, type Spots, type Species } from './config'
 import type { Tool } from './scene/hand'
 import type { Obstacle } from './scene/items'
 import { clamp, emotionOf, growth, homesick, isAdult, isSick, MAX_POOPS } from './sim'
@@ -137,6 +137,8 @@ type Kind =
   /** хом'як дереться по ґратах; зірвався — лежить на спинці; перевертається назад */
   | 'scale' | 'flop' | 'rollover'
   | 'flee' | 'hide' | 'petted' | 'chase'
+  /** витівки: чухається, витягується, лежить на боці, перекидається; кувырок і стрибки — за видом */
+  | 'itch' | 'rearLick' | 'stretch' | 'lieSide' | 'roll' | 'somersault' | 'hop'
   | 'held' | 'fall' | 'bath' | 'trick'
   | 'meet' | 'await' | 'follow' | Meeting
 
@@ -177,8 +179,14 @@ const navFor = (pl: Place) => {
   if (!nav) { nav = new NavGrid(pl, PET_NAV_RAD); navs.set(pl, nav) }
   return nav
 }
-const SOCIAL: Kind[] = ['meet', 'await', 'sniff', 'cuddle', 'spar', 'mate']
-const MEET_DUR: Record<Meeting, number> = { sniff: 1.8, cuddle: 6, spar: 4.5, mate: 4.5 }
+const SOCIAL: Kind[] = ['meet', 'await', 'sniff', 'cuddle', 'spar', 'mate', 'lick']
+const MEET_DUR: Record<Meeting, number> = { sniff: 1.8, cuddle: 6, spar: 4.5, mate: 4.5, lick: 5 }
+
+/** витівки, які може показати тваринка цього виду: кувырки — хом'як і шиншила, стрибки — свинка й кролик */
+export function antics(species: Species): Kind[] {
+  const common: Kind[] = ['itch', 'rearLick', 'stretch', 'lieSide', 'roll']
+  return species === 'hamster' || species === 'chinchilla' ? [...common, 'somersault'] : [...common, 'hop']
+}
 
 export class Brain {
   x = 0
@@ -437,6 +445,7 @@ export class Brain {
       opts.push(['scale', (4 + bored * 0.5 + noWheel * 0.5 + tr.playfulness * 0.08) * active * (0.4 + vig)])
     }
     if (st.trust > 55) opts.push(['approach', tr.curiosity * 0.6 * active])
+    opts.push(...this.anticOpts(active))
     if (this.socialCd <= 0 && this.sociable().length) {
       opts.push(['meet', (25 + tr.curiosity * 0.3 + tr.affection * 0.3) * active * (0.5 + vig)])
     }
@@ -455,6 +464,22 @@ export class Brain {
       }
     }
     this.begin(kind, food)
+  }
+
+  /** витівки з вагами: лежати на боці — коли є сили, кувырки й стрибки — коли бадьоро */
+  private anticOpts(active: number): [Kind, number][] {
+    const energy = this.p.stats.energy
+    const W: Partial<Record<Kind, number>> = {
+      itch: 5, rearLick: 4, stretch: 4, lieSide: energy > 30 ? 4 : 0, roll: 2, somersault: energy > 50 ? 3 : 0, hop: energy > 50 ? 3 : 0,
+    }
+    return antics(this.p.species)
+      .filter((k) => (W[k] ?? 0) > 0)
+      .map((k) => [k, (W[k] ?? 0) * active * (0.5 + energy / 100)] as [Kind, number])
+  }
+
+  /** цензура: зад прикрито розмиттям, поки тваринка вилизує його */
+  get censored() {
+    return this.act.kind === 'rearLick'
   }
 
   /** на вигулі: досліджує кімнати, ховається, щоб поспати */
@@ -635,6 +660,13 @@ export class Brain {
         return this.start('scale', { ...w, dur: this.scaleTo / 0.9 })
       }
       case 'ball': return this.start('ball', { dur: rand(5, 9) })
+      case 'itch': return this.start('itch', { phase: 'do', dur: rand(2, 3.5) })
+      case 'rearLick': return this.start('rearLick', { phase: 'do', dur: rand(3, 5) })
+      case 'stretch': return this.start('stretch', { phase: 'do', dur: rand(2, 3) })
+      case 'lieSide': return this.start('lieSide', { phase: 'do', dur: rand(6, 12) })
+      case 'roll': return this.start('roll', { phase: 'do', dur: 1.4 })
+      case 'somersault': return this.start('somersault', { phase: 'do', dur: 1.0 })
+      case 'hop': return this.start('hop', { phase: 'do', dur: 1.6 })
       case 'approach': return this.start('approach', { tx: rand(-2, 2), tz: front, dur: rand(2, 4) })
       case 'follow': return this.start('follow', { dur: rand(4, 8) })
       case 'meet': {
@@ -910,12 +942,15 @@ export class Brain {
       case 'sniff':
       case 'cuddle':
       case 'spar':
-      case 'mate': {
+      case 'mate':
+      case 'lick': {
         const o = this.partner
         if (!o) { this.decide(); break }
         this.face(o.x, o.z, dt)
         if (a.kind === 'cuddle') {
           st.fun = clamp(st.fun + 3 * dt)
+        } else if (a.kind === 'lick') {
+          st.fun = clamp(st.fun + 2 * dt)
         } else if (a.kind === 'spar') {
           st.energy = clamp(st.energy - 1.5 * dt)
           // підстрибує, як боксер на рингу
@@ -1085,6 +1120,16 @@ export class Brain {
         break
       case 'hide':
         if (a.t > a.dur && this.fear < 25) this.decide()
+        break
+      case 'hop':
+        // три скоки на місці
+        this.y = Math.abs(Math.sin((a.t / 0.5) * Math.PI)) * 0.3
+        if (a.t > a.dur) { this.y = 0; this.decide() }
+        break
+      case 'somersault':
+        // кувырок у повітрі
+        this.y = Math.sin(Math.min(1, a.t / a.dur) * Math.PI) * 0.45
+        if (a.t > a.dur) { this.y = 0; this.decide() }
         break
       default:
         if (a.phase === 'do' && a.t > a.dur) this.decide()

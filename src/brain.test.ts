@@ -75,7 +75,7 @@ describe('ШІ кількох тваринок', () => {
     s.relations[relKey(s.pets[2].id, s.pets[3].id)] = -80
     const view = new CageView(cage)
     expect(view.levels.length).toBe(3)
-    const meetings: Record<Meeting, number> = { sniff: 0, cuddle: 0, spar: 0, mate: 0 }
+    const meetings: Record<Meeting, number> = { sniff: 0, cuddle: 0, spar: 0, mate: 0, lick: 0 }
     const brains = brainsFor(s, view, s.pets.map((p) => p.id), meetings)
     const visited = new Set<number>()
     for (let i = 0; i < 36000; i++) {
@@ -90,7 +90,7 @@ describe('ШІ кількох тваринок', () => {
       }
     }
     expect([...visited].sort()).toEqual([0, 1, 2])
-    expect(meetings.sniff + meetings.cuddle + meetings.spar + meetings.mate).toBeGreaterThan(10)
+    expect(meetings.sniff + meetings.cuddle + meetings.spar + meetings.mate + meetings.lick).toBeGreaterThan(10)
     expect(s.pets[0].pregnancy ?? s.pets[1].pregnancy).not.toBeNull()
   }))
 

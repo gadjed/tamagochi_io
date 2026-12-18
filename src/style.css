@@ -239,3 +239,7 @@ button.wide { width: 100%; padding: 12px; }
   .panel.stats { width: 150px; }
   .bar { grid-template-columns: 14px 48px 1fr; }
 }
+
+/* цензура: розмиття без сердечок — лише зад */
+.sims-blur.censor { background: none; }
+.sims-blur.censor i { display: none; }

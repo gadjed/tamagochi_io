@@ -109,3 +109,16 @@ describe('автокормушка і фонтанчик на килимку', (
     expect(box.min.z).toBeLessThan(-1.0)
   })
 })
+
+describe('падіння речі з краю', () => {
+  it('на підлозі приземлення лишається в межах квартири, навіть біля самої стіни', () => {
+    const home = new Apartment()
+    home.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+    const F = home.surfaces.levels[0]
+    const item = { id: 1, kind: 'book', x: F.maxX - 0.3, z: 0, lvl: 0 } as unknown as DecorItem
+    const { land } = fallPath(home.surfaces, item, 1, 0)
+    expect(land.lvl).toBe(0)
+    expect(land.x).toBeLessThanOrEqual(F.maxX)
+    expect(land.x).toBeGreaterThanOrEqual(F.minX)
+  })
+})

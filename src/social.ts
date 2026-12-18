@@ -73,7 +73,7 @@ export function mateBlocker(s: Save, a: Pet, b: Pet): string | null {
   return null
 }
 
-export type Meeting = 'sniff' | 'cuddle' | 'spar' | 'mate'
+export type Meeting = 'sniff' | 'cuddle' | 'spar' | 'mate' | 'lick'
 
 /**
  * Зустріч двох тваринок: обирає, що станеться, і змінює стосунки.
@@ -101,6 +101,11 @@ export function meet(s: Save, a: Pet, b: Pet, crowd: number, rnd: () => number =
   if (rel >= 25 && rnd() < 0.6) {
     addRel(s, a, b, 4 - crowd * 4)
     return 'cuddle'
+  }
+  // друзі одного виду іноді вилизують одне одного
+  if (rel >= 15 && rnd() < 0.35) {
+    addRel(s, a, b, 3)
+    return 'lick'
   }
   // обнюхались: стосунки тягнуться до сумісності характерів, у тісноті — гіршають
   addRel(s, a, b, (c - rel) * 0.15 + 1.5 - crowd * 6)

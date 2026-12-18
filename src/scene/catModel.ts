@@ -295,6 +295,74 @@ export class CatModel {
         eyesShut = true
         this.tail.rotation.set(0.9, 1.2, 0)
         break
+      case 'itch': {
+        // сидить і чухає бочок задньою лапкою, голівка набік
+        b.rotation.x = -0.45
+        b.position.set(0, -0.35, -0.3)
+        this.legs[2].rotation.x = 1.3
+        this.legs[3].rotation.x = 1.0 + Math.sin(st.t * 22) * 0.6
+        this.legs[0].rotation.x = this.legs[1].rotation.x = 0.4
+        h.rotation.set(0.3, 0, 0.3)
+        eyesShut = Math.sin(st.t * 3) > 0
+        break
+      }
+      case 'rearLick':
+        // лежить на боці й вилизує зад: голова низько, повернута назад
+        b.rotation.set(0, 0, 0.35)
+        b.position.set(0, -0.4, 0)
+        h.position.set(0.25, 1.35, 0.8)
+        h.rotation.set(0.9 + lick * 0.15, 2.6, 0.2)
+        this.legs[0].rotation.x = -0.7
+        this.legs[1].rotation.x = -0.4
+        this.legs[2].rotation.x = 0.6
+        this.legs[3].rotation.x = 0.9
+        this.tongue.visible = lick > 0.35
+        eyesShut = true
+        this.tail.rotation.set(0.9, 1.2, 0)
+        break
+      case 'stretch':
+        // потягується: зад піднятий, передні лапки далеко вперед, голова вниз
+        b.rotation.x = 0.35
+        b.position.set(0, -0.15, 0.1)
+        this.legs[0].rotation.x = this.legs[1].rotation.x = -1.2
+        this.legs[2].rotation.x = this.legs[3].rotation.x = 0.6
+        h.rotation.x = 0.5
+        this.tail.rotation.set(-0.8, 0, 0)
+        break
+      case 'arch':
+        // вигнув спину дугою, лапки прямі, хвіст сторчма
+        b.scale.set(0.95, 1.22, 1.0)
+        b.position.y = 0.12
+        this.legs.forEach((l) => (l.rotation.x = 0))
+        h.rotation.x = 0.4
+        this.tail.rotation.set(-1.0, 0, 0)
+        break
+      case 'roll':
+        // на спинці: лапки дриґаються в повітрі, хвіст гойдається
+        b.rotation.z = 1.4
+        b.position.set(0, -0.3, 0)
+        this.legs.forEach((l, i) => { l.rotation.x = -0.9 + Math.sin(st.t * 5 + i) * 0.5 })
+        h.rotation.z = 0.4
+        eyesShut = true
+        break
+      case 'lieSide':
+        // лежить на боці й дрімає, лапки ледь ворушаться
+        b.rotation.set(0, 0, 0.5)
+        b.position.set(0, -0.45, 0)
+        h.position.set(0.2, 1.2, 0.8)
+        h.rotation.set(0.1, 0.4, 0.2)
+        this.legs.forEach((l, i) => { l.rotation.x = Math.sin(st.t * 1.5 + i) * 0.15 })
+        eyesShut = true
+        break
+      case 'lick':
+        // сидить поруч з приятелем і вилизує його: голівка тягнеться вперед-вниз
+        b.rotation.x = -0.45
+        b.position.set(0, -0.35, -0.3)
+        this.legs[2].rotation.x = this.legs[3].rotation.x = 1.3
+        this.legs[0].rotation.x = this.legs[1].rotation.x = 0.4
+        h.rotation.set(0.35 + Math.sin(st.t * 10) * 0.2, 0.35, 0)
+        this.tongue.visible = Math.sin(st.t * 10) > 0.2
+        break
       case 'jump': {
         // у польоті: передні лапи вперед, задні назад, хвіст для рівноваги
         const pch = st.pitch ?? 0

@@ -81,12 +81,17 @@ export function fallPath(S: Surfaces, it: DecorItem, dx: number, dz: number) {
   let t = 0
   while (t < 40 && inRect(L, it.x + ux * t, it.z + uz * t)) t += 0.05
   const edge = { x: it.x + ux * t, z: it.z + uz * t }
-  const land = { x: edge.x + ux * 0.7, z: edge.z + uz * 0.7 }
+  let land = { x: edge.x + ux * 0.7, z: edge.z + uz * 0.7 }
   // нижча поверхня під точкою падіння (зі спинки дивана — на сидіння), інакше — підлога
   let lvl = 0
   for (let i = 1; i < S.levels.length; i++) {
     const Q = S.levels[i]
     if (Q.y < L.y - 0.3 && inRect(Q, land.x, land.z, -DECOR[it.kind].r * 0.3) && (lvl === 0 || Q.y > S.levels[lvl].y)) lvl = i
+  }
+  // на підлозі — не далі за стіни кімнати: річ з краю стола падає в межах квартири
+  if (lvl === 0) {
+    const F = S.levels[0], m = 0.2
+    land = { x: Math.min(F.maxX - m, Math.max(F.minX + m, land.x)), z: Math.min(F.maxZ - m, Math.max(F.minZ + m, land.z)) }
   }
   return { edge, land: { ...land, lvl } }
 }

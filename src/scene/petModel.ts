@@ -610,6 +610,57 @@ export class PetModel {
         }
         break
       }
+      case 'itch': {
+        // чухається задньою лапкою: тулуб трохи збоку, лапка ритмічно скребе бочок
+        b.rotation.z = 0.12
+        this.head.rotation.z = 0.3
+        this.legs[3].rotation.x = -0.4 + Math.sin(st.t * 22) * 0.9
+        break
+      }
+      case 'rearLick': {
+        // вигнувшись, вилизує зад: голова низько й відвернута назад
+        b.rotation.y = 1.0
+        b.rotation.z = 0.2
+        this.head.rotation.x = 0.9 + Math.sin(st.t * 14) * 0.2
+        this.head.rotation.y = 2.4
+        break
+      }
+      case 'stretch': {
+        // потягується: передні лапки далеко вперед, зад піднятий, голова вниз
+        const k = Math.min(1, st.actT / 0.6)
+        b.rotation.x = 0.35 * k
+        this.legs[0].rotation.x = this.legs[1].rotation.x = -1.2 * k
+        this.head.rotation.x = 0.5 * k
+        break
+      }
+      case 'lieSide': {
+        // лежить на боці, розслаблено; лапки іноді ворушаться
+        this.whole.rotation.z = Math.PI / 2
+        this.whole.position.y = this.topY * 0.5
+        this.legs.forEach((leg, i) => { leg.rotation.x = Math.sin(st.t * 1.5 + i) * 0.15 })
+        break
+      }
+      case 'roll': {
+        // перекидається через бік на повний круг
+        const k = Math.min(1, st.actT / 1.2)
+        this.whole.rotation.z = k * Math.PI * 2
+        this.whole.position.y = this.topY * 0.5
+        break
+      }
+      case 'somersault': {
+        // кувырок уперед на повний оберт
+        const k = Math.min(1, st.actT / 1.0)
+        this.whole.rotation.x = k * Math.PI * 2
+        this.whole.position.y = this.topY * 0.5
+        break
+      }
+      case 'hop': {
+        // скік: задні лапки відштовхуються в польоті
+        const air = Math.abs(Math.sin((st.actT / 0.5) * Math.PI))
+        this.legs[2].rotation.x = this.legs[3].rotation.x = -air * 0.9
+        b.rotation.x = -air * 0.12
+        break
+      }
       case 'gnaw': {
         // стоїть на задніх лапках, тримається за ґрати й гризе, мотаючи головою
         b.rotation.x = -0.85
@@ -650,6 +701,11 @@ export class PetModel {
       b.scale.set(1.06, 0.92, 1.03)
       this.head.rotation.z = Math.sin(st.t * 1.4) * 0.12
       this.head.rotation.x = 0.15
+    } else if (st.action === 'lick') {
+      // друг вилизує друга: голівка тягнеться то вперед, то вниз
+      b.rotation.x = -0.12
+      this.head.rotation.x = 0.45 + Math.sin(st.t * 12) * 0.22
+      this.head.rotation.y = Math.sin(st.t * 2) * 0.3
     }
     this.updateStars(dt)
 
