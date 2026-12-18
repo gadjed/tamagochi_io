@@ -1,5 +1,7 @@
 // Версія гри: клієнт знає свою, сервер віддає /version.json. Різні — просимо оновити сторінку.
 // Велике оновлення (інша «мажорна» версія) — один раз показуємо, що нового, і пропонуємо почати спочатку з бонусом
+import type { Save } from './state'
+
 declare const __APP_VERSION__: string
 
 export const APP_VERSION: string = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0'
@@ -60,6 +62,13 @@ export function takeRestartBonus() {
   } catch {
     return 0
   }
+}
+
+/** нараховує бонус за новий старт (+500, лише раз) на баланс нової гри; повертає скільки пораховано */
+export function grantRestartBonus(s: Save): number {
+  const bonus = takeRestartBonus()
+  s.coins += bonus
+  return bonus
 }
 
 /** вікно «велике оновлення»: що нового і вибір — почати спочатку з бонусом чи грати далі */

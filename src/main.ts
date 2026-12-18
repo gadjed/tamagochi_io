@@ -29,9 +29,9 @@ import {
   type Cage, type Cat, type Pet, type Save,
 } from './state'
 import { petIcon, startScreen, UI } from './ui'
-import { markReleaseSeen, needsReleaseModal, promiseRestartBonus, releaseModal, takeRestartBonus, watchServerVersion } from './release'
+import { grantRestartBonus, markReleaseSeen, needsReleaseModal, promiseRestartBonus, releaseModal, watchServerVersion } from './release'
 import {
-  ACCOUNT_BONUS, accountModal, createAccount, getAccount, lastPrompted, loadAccount, markPrompted, setAccount,
+  accountModal, createAccount, getAccount, grantAccountBonus, lastPrompted, loadAccount, markPrompted, setAccount,
   shouldPrompt, syncSave, SYNC_INTERVAL,
 } from './account'
 
@@ -65,8 +65,7 @@ else {
       // нова гра вже на новій версії: вікна «що нового» їй не треба
       markReleaseSeen()
       const s = newGame(species, name, Math.random, look, sex)
-      const bonus = takeRestartBonus()
-      s.coins += bonus
+      const bonus = grantRestartBonus(s)
       run(s, true, bonus ? (g) => g.ui.toast(`🎁 Бонус за новий старт: +${bonus} 🪙. Загляни в магазин — там котики!`) : undefined)
     },
     (species, look) => preview.show(species, look),
@@ -1673,12 +1672,10 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       accountModal(async (em) => {
         const info = await createAccount(em)
         setAccount(em)
-        if (info.created) {
-          s.coins += ACCOUNT_BONUS
-          ui.toast(`☁️ Акаунт створено: +${ACCOUNT_BONUS} 🪙. Прогрес тепер зберігається на сервері`)
-        } else {
-          ui.toast('☁️ Акаунт підключено: прогрес зберігається на сервері')
-        }
+        const granted = grantAccountBonus(s, info.created)
+        ui.toast(granted
+          ? `☁️ Акаунт створено: +${granted} 🪙. Прогрес тепер зберігається на сервері`
+          : '☁️ Акаунт підключено: прогрес зберігається на сервері')
         save()
         void syncSave(em, s)
       }, () => {})

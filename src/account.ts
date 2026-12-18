@@ -21,6 +21,13 @@ export function getAccount(): string | null {
   }
 }
 
+/** нараховує +100 на баланс за створення акаунта (лише раз — сервер повертає created=true лише вперше) */
+export function grantAccountBonus(s: Save, created: boolean): number {
+  if (!created) return 0
+  s.coins += ACCOUNT_BONUS
+  return ACCOUNT_BONUS
+}
+
 export function setAccount(email: string) {
   try {
     localStorage.setItem(ACCOUNT_KEY, email)
