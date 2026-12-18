@@ -49,10 +49,15 @@ export class World {
     // ПКМ — оглянутися довкола на всі 360°
     this.controls.minPolarAngle = 0.2
     this.controls.maxPolarAngle = 1.45
+    // на дотик один палець — для руки й тваринок (не крутить камеру), два — зум і поворот
+    const touch = matchMedia('(pointer: coarse)').matches
+    if (touch) this.controls.touches = { ONE: null, TWO: THREE.TOUCH.DOLLY_ROTATE }
     this.camera.position.set(0, 8, 14.5)
 
     this.sun.castShadow = true
-    this.sun.shadow.mapSize.set(4096, 4096)
+    // на телефоні тіні в половину роздільності — менше навантаження на GPU
+    const shadowSize = touch ? 2048 : 4096
+    this.sun.shadow.mapSize.set(shadowSize, shadowSize)
     const sc = this.sun.shadow.camera
     sc.left = -28; sc.right = 28; sc.top = 28; sc.bottom = -28; sc.near = 1; sc.far = 80
     this.sun.shadow.bias = -0.0005

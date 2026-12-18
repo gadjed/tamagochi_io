@@ -27,6 +27,14 @@ const TOOLS: { id: Tool; icon: string; name: string; hint: string }[] = [
   { id: 'trick', icon: '🎓', name: 'Трюки', hint: 'Вибери команду для вибраної тваринки. За вдалий трюк — ласощі та монети (довіра від 40)' },
 ]
 
+/** кнопки ходьби на телефоні: ті самі клавіші, що WASD (тримаєш — іде) */
+const WALK: [string, string, string][] = [
+  ['KeyA', '◀', 'Ліворуч'],
+  ['KeyW', '▲', 'Вперед'],
+  ['KeyS', '▼', 'Назад'],
+  ['KeyD', '▶', 'Праворуч'],
+]
+
 const BARS = [
   ['satiety', '🍽️', 'Ситість'],
   ['hydration', '💧', 'Вода'],
@@ -249,6 +257,9 @@ export class UI {
       </div>
       <div class="bottom">
         <div id="hint"></div>
+        <div class="row walk">
+          ${WALK.map(([code, icon, name]) => `<button data-walk="${code}" aria-label="${name}" title="${name}">${icon}</button>`).join('')}
+        </div>
         <div id="foods" class="row"></div>
         <div id="tricks" class="row"></div>
         <div class="row tools">
@@ -268,6 +279,15 @@ export class UI {
       if (b.dataset.pet) this.h.select(Number(b.dataset.pet))
       if (b.dataset.mute !== undefined) b.textContent = sound.toggle() ? '🔇 Без звуку' : '🔊 Звук'
       b.blur()
+    })
+
+    // утримання кнопки ходьби — те саме, що утримання клавіші: сцена сама читає клавіатуру
+    const sendKey = (code: string, down: boolean) =>
+      dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code }))
+    hud.querySelectorAll<HTMLElement>('[data-walk]').forEach((b) => {
+      const code = b.dataset.walk!
+      b.addEventListener('pointerdown', (e) => { e.preventDefault(); sendKey(code, true) })
+      for (const end of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(end, () => sendKey(code, false))
     })
 
     const dlg = $('#modal')

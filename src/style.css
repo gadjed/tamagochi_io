@@ -8,7 +8,10 @@ body:has(#modal:not([hidden])) #scene { cursor: default; }
 #hud { position: fixed; inset: 0; pointer-events: none; }
 #hud button, #hud .panel { pointer-events: auto; }
 button { font: inherit; color: inherit; cursor: pointer; border: 0; border-radius: 12px; background: #fff; padding: 8px 12px; transition: transform .1s, background .15s; }
-button:hover:not(:disabled) { transform: translateY(-1px); background: #fff4e6; }
+/* підсвітка при наведенні — лише там, де є миша: на дотик вона «липне» після натискання */
+@media (hover: hover) {
+  button:hover:not(:disabled) { transform: translateY(-1px); background: #fff4e6; }
+}
 button:disabled { opacity: .4; cursor: default; }
 button.on { background: #ffd8a8; outline: 2px solid #f08c00; }
 button.primary { background: #f08c00; color: #fff; font-weight: 600; }
@@ -185,3 +188,54 @@ button.wide { width: 100%; padding: 12px; }
 .account .card input[type=email] { width: 100%; padding: 12px; border-radius: 12px; border: 2px solid #eee0cc; font: inherit; text-align: center; margin: 12px 0; user-select: text; -webkit-user-select: text; }
 .account .card button.wide { width: 100%; margin-top: 8px; }
 .account .card .account-err { margin: 0 0 8px; font-size: 13px; text-align: center; }
+
+/* ходьба кнопками: на дотик клавіш WASD нема, тож є чотири стрілки; видно лише там, де палець (pointer: coarse) */
+.walk { display: none; justify-content: center; }
+.walk button { min-width: 56px; padding: 8px 0; font-size: 18px; touch-action: none; user-select: none; -webkit-user-select: none; }
+@media (pointer: coarse) {
+  .walk { display: flex; }
+}
+
+/* телефон: панелі стискаються, сцена лишається видна, нижній рядок прокручується вбік */
+@media (max-width: 640px) {
+  .overlay { padding: 8px; }
+  .card { padding: 16px; border-radius: 18px; }
+  .card h2 { font-size: 18px; }
+  .start h1 { font-size: 24px; }
+  .achievements { grid-template-columns: 1fr; }
+  .slider { grid-template-columns: 7.5em 1fr 2.2em; font-size: 13px; }
+  .species .big { font-size: 46px; }
+  /* поля вводу з 16px: iOS інакше масштабує сторінку при фокусі */
+  input, #pet-name, #draft-name, .rename input, .account-row .login input, .account .card input[type=email] { font-size: 16px; }
+
+  .panel.stats { top: 8px; left: 8px; width: 168px; padding: 8px; border-radius: 14px; max-height: min(52vh, 420px); }
+  #pet-tabs { max-height: 96px; }
+  .stats .head { font-size: 14px; }
+  #emotion { font-size: 12px; margin: 4px 0 6px; }
+  #trust-label { font-size: 11px; margin-top: 6px; }
+  .bar { grid-template-columns: 16px 56px 1fr; gap: 4px; margin-top: 4px; font-size: 11px; }
+  .bar.wide { grid-template-columns: 96px 1fr 22px; font-size: 12px; }
+  #age-line { font-size: 11px; }
+  .cage-box { margin-top: 6px; padding-top: 6px; }
+
+  .side { top: 8px; right: 8px; gap: 5px; }
+  .side button { padding: 6px 9px; font-size: 13px; border-radius: 10px; }
+  .side .keys { display: none; }
+  #toasts { top: 40%; width: 88vw; }
+  #toasts div { font-size: 13px; text-align: center; }
+
+  .bottom { left: 0; right: 0; bottom: 0; padding: 0 6px calc(6px + env(safe-area-inset-bottom)); gap: 5px; justify-items: stretch; }
+  #hint { font-size: 11px; line-height: 1.35; padding: 5px 10px; max-height: 4.1em; overflow: hidden; }
+  .bottom .row, .bottom .tools { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; }
+  .bottom .row > * { flex: none; }
+  .tools button { min-width: 64px; padding: 6px 4px; }
+  .tools button span { font-size: 22px; }
+  .tools button small { font-size: 10px; white-space: nowrap; }
+  #foods button { min-width: 48px; }
+}
+
+@media (max-width: 400px) {
+  .side button { font-size: 12px; padding: 5px 7px; }
+  .panel.stats { width: 150px; }
+  .bar { grid-template-columns: 14px 48px 1fr; }
+}
