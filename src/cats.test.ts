@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { CatBrain, type CatEvent } from './cat'
-import { CAT_ADULT, CAT_MAX, canMate, catLife, catScale, conceiveCat, isKitten, makeCat } from './cats'
+import {
+  CAT_ADULT, CAT_MAX, FEEDER_STOCK, canMate, catLife, catScale, conceiveCat, isKitten, makeCat, robotTarget, tickCatTech,
+} from './cats'
 import type { DecorItem } from './decor'
 import { Apartment } from './scene/apartment'
 import { migrate, newGame, type Save } from './state'
@@ -157,4 +159,53 @@ describe('котики', () => {
     expect(r4.events.some((e) => e.kind === 'poop')).toBe(false)
     expect(s4.cats[0].stats.bowel ?? 0).toBe(0)
   }))
+})
+
+describe('котячі технології', () => {
+  it('фонтанчик тримає поїлку повною; без нього вода сама не з\'являється', () => {
+    const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    s.catBowls.water = 50
+    tickCatTech(s, 5, { fountain: true, feeder: false })
+    expect(s.catBowls.water).toBe(80)
+    tickCatTech(s, 10, { fountain: true, feeder: false })
+    expect(s.catBowls.water).toBe(100)
+    s.catBowls.water = 0
+    tickCatTech(s, 5, { fountain: false, feeder: false })
+    expect(s.catBowls.water).toBe(0)
+  })
+
+  it('автокормушка перекачує корм із запасу в миску: запас скінчився чи миска повна — стоп', () => {
+    const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    s.catBowls.bowl = 0
+    s.feederStock = 10
+    tickCatTech(s, 10, { fountain: false, feeder: true })
+    // FEEDER_RATE * 10 = 80, але запасу лишилось лише 10
+    expect(s.catBowls.bowl).toBe(10)
+    expect(s.feederStock).toBe(0)
+    s.catBowls.bowl = 100
+    tickCatTech(s, 10, { fountain: false, feeder: true })
+    expect(s.catBowls.bowl).toBe(100)
+    s.catBowls.bowl = 0
+    tickCatTech(s, 10, { fountain: false, feeder: true })
+    expect(s.catBowls.bowl).toBe(0)
+  })
+
+  it('старє збереження отримує повний запас автокормушки', () => {
+    const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    delete s.feederStock
+    migrate(s)
+    expect(s.feederStock).toBe(FEEDER_STOCK)
+  })
+
+  it('робот обирає найближчу какулю на підлозі; лоток і меблі — не його справа', () => {
+    const from = { x: 0, z: 0 }
+    expect(robotTarget([], from)).toBe(null)
+    const t = robotTarget([
+      { x: 10, z: 0 },
+      { x: 2, z: 1 },
+      { x: 1, z: 0, y: 0.3 },
+      { x: 0.5, z: 0, y: 3 },
+    ], from)
+    expect(t).toEqual({ x: 2, z: 1 })
+  })
 })

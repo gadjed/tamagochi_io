@@ -335,6 +335,14 @@ export class Apartment implements Place {
     m.rotation.set(0, ((d.rot ?? 0) * Math.PI) / 2, lying ? Math.PI / 2 : 0)
   }
 
+  /** перемістити меш предмета, не рухаючи сам предмет (робот-пилосос їздить квартирою) */
+  poseDecor(id: number, x: number, z: number, heading: number) {
+    const m = this.decorMeshes.get(id)
+    if (!m) return
+    m.position.set(x, this.levels[0].y, z)
+    m.rotation.y = heading
+  }
+
   /** додати річ (купили лежанку, дряпалку, іграшку) */
   addDecor(d: DecorItem) {
     this.decor.push(d)
@@ -844,6 +852,35 @@ function decorMesh(kind: DecorKind) {
       g.add(at(box(m, 0.12, 0.55, 1.48), -1.04, 0.27, 0))
       g.add(at(box(m, 0.12, 0.55, 1.48), 1.04, 0.27, 0))
       g.add(at(box(mat(0xffe8cc, 1), 1.96, 0.16, 1.36), 0, 0.22, 0))
+      break
+    }
+    case 'fountain': {
+      // два яруси з водою: нижча чаша, колонка, верхня чаша — і струмінь посередині
+      const white = mat(0xf1f3f5, 0.5)
+      const water = new THREE.MeshStandardMaterial({ color: 0x4dabf7, roughness: 0.15, transparent: true, opacity: 0.8 })
+      g.add(at(cyl(white, 0.95, 1.05, 0.4), 0, 0.2, 0))
+      g.add(at(cyl(water, 0.85, 0.85, 0.06), 0, 0.42, 0))
+      g.add(at(cyl(white, 0.14, 0.18, 0.75), 0, 0.75, 0))
+      g.add(at(cyl(white, 0.5, 0.4, 0.24), 0, 1.2, 0))
+      g.add(at(cyl(water, 0.44, 0.44, 0.05), 0, 1.33, 0))
+      g.add(at(cyl(water, 0.05, 0.07, 0.55), 0, 0.95, 0))
+      break
+    }
+    case 'feeder': {
+      // корпус-бункер із куполом, «віконце» із зерном і миска знизу
+      g.add(at(box(mat(0xffe8cc, 0.7), 1.5, 2.0, 1.3), 0, 1.0, -0.15))
+      g.add(at(cyl(mat(0xe8590c, 0.6), 0.55, 0.62, 0.3), 0, 2.1, -0.15))
+      g.add(at(box(mat(0x9a6b3f, 0.5), 0.6, 1.3, 0.06), 0, 1.05, 0.52))
+      g.add(at(cyl(mat(0xe03131, 0.5), 0.55, 0.65, 0.3), 0, 0.15, 0.85))
+      g.add(at(cyl(mat(0x9a6b3f, 1), 0.45, 0.45, 0.06), 0, 0.28, 0.85))
+      break
+    }
+    case 'robot': {
+      // плоский темний диск із зеленим вогником і щіткою-бампером спереду
+      g.add(at(cyl(mat(0x343a40, 0.5), 0.85, 0.9, 0.2), 0, 0.1, 0))
+      g.add(at(cyl(mat(0x495057, 0.4), 0.72, 0.72, 0.07), 0, 0.23, 0))
+      g.add(at(ball(new THREE.MeshStandardMaterial({ color: 0x51cf66, emissive: 0x2f9e44, emissiveIntensity: 0.6 }), 0.08), 0, 0.3, 0.35))
+      g.add(at(box(mat(0x212529, 0.9), 1.0, 0.12, 0.16), 0, 0.08, 0.88))
       break
     }
     case 'mouse': {

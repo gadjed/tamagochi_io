@@ -149,6 +149,23 @@ export function itemFits(id: ItemId, residents: Set<Species>) {
   return !only || !residents.size || only.some((sp) => residents.has(sp))
 }
 
+/** фільтр магазину: null — все, конкретний вид — його товари, 'cat' — лише котячі речі */
+export type ShopFilter = Species | 'cat' | null
+
+/** які секції магазину показувати за фільтром */
+export function shopSections(f: ShopFilter) {
+  return {
+    pets: f !== 'cat',
+    cats: f === null || f === 'cat',
+    cages: f !== 'cat',
+    equip: f !== 'cat',
+    food: f !== 'cat',
+  }
+}
+
+/** чи цікавий предмет клітки за фільтром: null — усе; 'cat' — нічого; вид — лише те, що йому цікаве */
+export const itemInShop = (id: ItemId, f: ShopFilter) => f === null || (f !== 'cat' && interests(id, f))
+
 export const SPECIES: Record<Species, SpeciesDef> = {
   hamster: {
     name: "Хом'як", many: "хом'яків", icon: '🐹', blurb: 'Маленький, швидкий, щокатий. Обожнює колесо й драбинки.',

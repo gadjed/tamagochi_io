@@ -8,7 +8,11 @@ import {
 } from './config'
 import { autoPlace, moveItem, placeBlocker, snapWall } from './layout'
 import { DECOR, decorBlocker, defaultDecor, freeFloorSpot, type DecorItem } from './decor'
-import { GEAR_SPOT, canMate, catLife, catPregnancy, catScale, conceiveCat, isKitten, makeCat, sexIcon, type CatGear } from './cats'
+import {
+  FEEDER_REFILL, FEEDER_STOCK, GEAR_SPOT, ROBOT_COOL, ROBOT_SPEED, canMate, catLife, catPregnancy, catScale,
+  conceiveCat, isKitten, makeCat, robotTarget, sexIcon, tickCatTech, type CatGear,
+} from './cats'
+import { NavGrid } from './nav'
 import { checkAchievements, describeNews, rollDay, track, type GoalEvent, type GoalNews } from './goals'
 import type { Look } from './look'
 import { CAT_BOWL, CAT_WATER, FLOOR_Y, TRASH, type Apartment } from './scene/apartment'
@@ -1027,6 +1031,16 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       sound.play('crunch')
       return ui.toast(s.cats.length ? `🐟 Насипала котячого корму. ${s.cats.map((c) => c.name).join(', ')} задоволені` : '🐟 Насипала котячого корму — котика ще нема, купи в магазині')
     }
+    // автокормушка: клік їжею біля неї поповнює запас (без спожиття — як миска)
+    if (curCe === room) {
+      const f = apt.decor.find((d) => d.kind === 'feeder')
+      if (f && Math.hypot(local.x - f.x, local.z - f.z) < 2.2) {
+        const stock = s.feederStock ?? FEEDER_STOCK
+        s.feederStock = Math.min(FEEDER_STOCK, stock + FEEDER_REFILL)
+        sound.play('crunch')
+        return ui.toast(s.feederStock >= FEEDER_STOCK ? '🥫 Автокормушка повна — миска наповнюватиметься сама' : `🥫 Поповнила запас автокормушки на ${FEEDER_REFILL}`)
+      }
+    }
     const c = curCe.cage
     if (curCe !== room) {
       const sp = viewOf(curCe).spots
@@ -1504,6 +1518,84 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     apt.setCatBowls(s.catBowls.bowl, s.catBowls.water)
   }
 
+  // ---- робот-пилосос: їздить квартирою й збирає какулі на підлозі (із лотком працює совок)
+  interface RobotEnt {
+    x: number; z: number; heading: number; cool: number
+    /** де робот «постійно мешкає»: куди повертається між зборами */
+    home: { x: number; z: number }
+    path: { x: number; z: number }[] | null
+    goal: { x: number; z: number } | null
+  }
+  const robots = new Map<number, RobotEnt>()
+  const robotNav = new NavGrid(apt, 0.7)
+  const robotSaid = new Set<string>()
+  let feederWarned = false
+
+  function tickRobots(dt: number) {
+    const list = apt.decor.filter((d) => d.kind === 'robot')
+    for (const id of [...robots.keys()]) if (!list.some((d) => d.id === id)) robots.delete(id)
+    const poops = room.cage.poops
+    for (const d of list) {
+      let r = robots.get(d.id)
+      if (!r) {
+        r = { x: d.x, z: d.z, heading: 0, cool: 3, home: { x: d.x, z: d.z }, path: null, goal: null }
+        robots.set(d.id, r)
+      }
+      // річ переставили (перетягнули чи котик штовхнув): робот опинився на новому місці й продовжує звідти
+      if (d.x !== r.home.x || d.z !== r.home.z) {
+        r.x = d.x; r.z = d.z; r.home = { x: d.x, z: d.z }; r.path = null; r.goal = null
+      }
+      // під час перетягування робот «у повітрі» — стоїть
+      if (drag?.decor?.id === d.id) continue
+      r.cool = Math.max(0, r.cool - dt)
+      // ціль зникла (совок забрав раніше) — план скасувати
+      if (r.goal && !poops.some((p) => (p.y ?? 0) <= 0.15 && Math.hypot(p.x - r.goal!.x, p.z - r.goal!.z) < 0.5)) {
+        r.goal = null; r.path = null
+      }
+      if (!r.path && !r.goal && r.cool <= 0) {
+        const target = robotTarget(poops, r)
+        if (target) {
+          const path = robotNav.path(r.x, r.z, target.x, target.z)
+          if (path.length) { r.goal = target; r.path = path } else r.cool = 5
+        }
+      }
+      if (r.path?.length) {
+        const w = r.path[0]
+        const dx = w.x - r.x, dz = w.z - r.z
+        const dist = Math.hypot(dx, dz)
+        const stepLen = ROBOT_SPEED * dt
+        if (dist <= Math.max(stepLen, 0.25)) {
+          r.x = w.x; r.z = w.z
+          r.path.shift()
+          if (!r.path.length && r.goal) {
+            const g = r.goal
+            r.goal = null
+            const i = poops.findIndex((p) => (p.y ?? 0) <= 0.15 && Math.hypot(p.x - g.x, p.z - g.z) < 0.8)
+            if (i >= 0) {
+              poops.splice(i, 1)
+              room.view.poops.remove(room.view.poops.children[i])
+              sound.play('plop', 0, 0.35)
+              r.cool = ROBOT_COOL
+              if (!robotSaid.has('robot')) {
+                robotSaid.add('robot')
+                ui.toast('🤖 Робот-пилосос зібрав какулю з підлоги! Їздить квартирою сам — совок знадобиться лише для лотка')
+              }
+              save()
+            } else r.cool = 5
+            // додому далеко — повзе на стоянку
+            const back = robotNav.path(r.x, r.z, r.home.x, r.home.z)
+            if (back.length) r.path = back
+          }
+        } else {
+          r.x += (dx / dist) * stepLen
+          r.z += (dz / dist) * stepLen
+          r.heading = Math.atan2(dx, dz)
+        }
+      }
+      apt.poseDecor(d.id, r.x, r.z, r.heading)
+    }
+  }
+
   function step(dt: number) {
     t += dt
     world.moveTick(dt)
@@ -1561,6 +1653,19 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     births()
     placeBlurs()
     updateCats(dt)
+
+    // котячі технології: фонтанчик і автокормушка тримають миски, робот прибирає підлогу
+    const hasFountain = apt.decor.some((d) => d.kind === 'fountain')
+    const hasFeeder = apt.decor.some((d) => d.kind === 'feeder')
+    tickCatTech(s, dt, { fountain: hasFountain, feeder: hasFeeder })
+    if (hasFeeder) {
+      const stock = s.feederStock ?? FEEDER_STOCK
+      if (stock <= 0 && !feederWarned) {
+        feederWarned = true
+        ui.toast('🥫 Автокормушка спорожніла — поповни, клікаючи їжею біля неї')
+      } else if (stock > 0) feederWarned = false
+    }
+    tickRobots(dt)
 
     const sel = pets.get(s.selected) ?? pets.values().next().value!
     let selEmotion = sel.brain.emotion()

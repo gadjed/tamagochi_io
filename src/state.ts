@@ -1,6 +1,6 @@
 import { ADULT_AGE, INGREDIENTS, SPECIES, type FoodId, type ItemId, type PlaceId, type Placement, type Species } from './config'
 import { APP_VERSION } from './release'
-import { makeCat, randomToy, type CatGear, type CatSex, type CatToy } from './cats'
+import { FEEDER_STOCK, makeCat, randomToy, type CatGear, type CatSex, type CatToy } from './cats'
 import type { DecorItem } from './decor'
 import { emptyGoals, type Goals } from './goals'
 import { rollLook, seeded, type Look } from './look'
@@ -123,6 +123,8 @@ export interface Save {
   cat?: LegacyCat
   /** спільні котячі миски: заповненість 0…100 */
   catBowls: { bowl: number; water: number }
+  /** запас корму в автокормушці: скільки «їжі» лишилось (коштує монет, поповнюється кліком їжею) */
+  feederStock?: number
   /** речі для котиків, які треба поставити в квартиру (подарунок старим збереженням) */
   giftGear?: CatGear[]
   /** підлога квартири як «клітка»: предмети, які винесли з кліток, і какульки з вигулу */
@@ -312,6 +314,7 @@ export function migrate(raw: Save | SaveV1): Save {
     delete s.cat
   }
   s.catBowls ??= { bowl: 0, water: 0 }
+  s.feederStock ??= FEEDER_STOCK
   for (const c of s.cats) c.fav ??= randomToy(seeded(c.seed))
   s.room ??= makeRoom()
   s.scoop ??= { poops: 0, food: [] }

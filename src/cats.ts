@@ -107,7 +107,7 @@ export function catLife(s: Save, dt: number, rnd: () => number = Math.random) {
 
 // ---- речі для котиків
 
-export type CatGear = 'catbed' | 'post' | 'litter' | CatToy
+export type CatGear = 'catbed' | 'post' | 'litter' | 'fountain' | 'feeder' | 'robot' | CatToy
 /** іграшки: у кожного котика одна з них — улюблена */
 export type CatToy = 'mouse' | 'yarn' | 'bell' | 'fish'
 export const CAT_TOYS: CatToy[] = ['mouse', 'yarn', 'bell', 'fish']
@@ -120,6 +120,9 @@ export const CAT_GEAR: Record<CatGear, { name: string; icon: string; price: numb
   catbed: { name: 'Лежанка для котика', icon: '🛏️', price: 60, desc: 'Своє м\'яке місце: котики сплять у ній, а не лише на дивані' },
   post: { name: 'Дряпалка', icon: '🪵', price: 90, desc: 'Без неї котики деруть диван, крісло й ліжко' },
   litter: { name: 'Котячий лоток', icon: '🚽', price: 70, desc: 'Котики справляють потреби саме сюди — і не на підлогу. Повний — збирай совком' },
+  fountain: { name: 'Водний фонтанчик', icon: '⛲', price: 350, desc: 'Котики люблять живучу воду — фонтанчик тримає поїлку наповненою сам, глечик більше не потрібен' },
+  feeder: { name: 'Автокормушка', icon: '🥫', price: 500, desc: 'Великий запас корма: миска повільно наповнюється сама. Спустіє — поповни, клікаючи їжею біля неї' },
+  robot: { name: 'Робот-пилосос', icon: '🤖', price: 900, desc: 'Сам їздить квартирою і збирає какулі на підлозі. А от із лотком працює совок' },
   mouse: { name: 'Іграшкова мишка', icon: '🐭', price: 25, desc: 'Котик ганяє її лапкою по підлозі — весело' },
   yarn: { name: 'Клубок', icon: '🧶', price: 20, desc: 'Котиться від лапки — котик за ним' },
   bell: { name: 'М\'ячик з дзвіночком', icon: '🔔', price: 30, desc: 'Дзеленчить, коли котиться' },
@@ -131,8 +134,48 @@ export const GEAR_SPOT: Record<CatGear, { x: number; z: number }> = {
   catbed: { x: -14, z: 19 },
   post: { x: 18, z: 25 },
   litter: { x: 38, z: 18 },
+  fountain: { x: 26, z: 50 },
+  feeder: { x: 38, z: 50 },
+  robot: { x: 14, z: 30 },
   mouse: { x: 10, z: 14 },
   yarn: { x: 48, z: 12 },
   bell: { x: 30, z: 6 },
   fish: { x: 60, z: 8 },
+}
+
+// ---- котячі технології: фонтанчик, автокормушка, робот-пилосос
+
+/** фонтанчик: скільки води наповнює поїлку за секунду — живуча вода сама тримається повною */
+export const FOUNTAIN_RATE = 6
+/** автокормушка: стартовий запас корма, скільки перекачує в миску за секунду, і скільки дає клік їжею біля неї */
+export const FEEDER_STOCK = 1200
+export const FEEDER_RATE = 8
+export const FEEDER_REFILL = 400
+/** робот-пилосос: швидкість і пауза між зборами */
+export const ROBOT_SPEED = 1.5
+export const ROBOT_COOL = 20
+
+/** котячі технології: фонтанчик тримає поїлку повною; автокормушка повільно перекачує корм із запасу в миску */
+export function tickCatTech(s: Save, dt: number, has: { fountain: boolean; feeder: boolean }) {
+  if (has.fountain && s.catBowls.water < 100) s.catBowls.water = Math.min(100, s.catBowls.water + FOUNTAIN_RATE * dt)
+  if (has.feeder && s.catBowls.bowl < 100) {
+    const stock = s.feederStock ?? FEEDER_STOCK
+    const k = Math.min(FEEDER_RATE * dt, 100 - s.catBowls.bowl, stock)
+    if (k > 0) {
+      s.catBowls.bowl += k
+      s.feederStock = stock - k
+    }
+  }
+}
+
+/** найближча какуля на підлозі для робота-пилососа: у лотку (y > 0.15) і на меблях він не прибирає — те чистять совком */
+export function robotTarget(poops: { x: number; z: number; y?: number }[], from: { x: number; z: number }) {
+  let best: { x: number; z: number } | null = null
+  let bd = Infinity
+  for (const p of poops) {
+    if ((p.y ?? 0) > 0.15) continue
+    const d = Math.hypot(p.x - from.x, p.z - from.z)
+    if (d < bd) { bd = d; best = { x: p.x, z: p.z } }
+  }
+  return best
 }

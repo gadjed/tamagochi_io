@@ -1,6 +1,7 @@
 import {
-  CAGE_PRICE, CAGE_STYLES, CAPACITY, cookResult, EXPAND_PRICE, FOODS, INGREDIENTS, itemFits, ITEMS, MAX_CAGES, MAX_PETS,
-  RECIPES, SPECIES, TABLE_STYLES, TIER_PRICE, type FoodId, type ItemId, type Species,
+  CAGE_PRICE, CAGE_STYLES, CAPACITY, cookResult, EXPAND_PRICE, FOODS, INGREDIENTS, itemFits, itemInShop, ITEMS,
+  MAX_CAGES, MAX_PETS, RECIPES, shopSections, SPECIES, TABLE_STYLES, TIER_PRICE,
+  type FoodId, type ItemId, type ShopFilter, type Species,
 } from './config'
 import { getAccount, isValidEmail } from './account'
 import type { Tool } from './scene/hand'
@@ -15,7 +16,7 @@ import { sound } from './sound'
 import { CAT_GEAR, CAT_MAX, CAT_PRICE, isKitten, type CatGear, type CatSex } from './cats'
 
 const TOOLS: { id: Tool; icon: string; name: string; hint: string }[] = [
-  { id: 'hand', icon: '✋', name: 'Рука', hint: 'Затисни і повільно водь по тваринці чи котику, щоб погладити. Швидко махай рукою — котик погратися. Клік — вибрати тваринку. Затисни на предметі (миска, м\'ячик, будиночок, тарілка чи чашка в квартирі…) — переставиш, R — повернути' },
+  { id: 'hand', icon: '✋', name: 'Рука', hint: 'Затисни і повільно водь по тваринці чи котику, щоб погладити. Клік — вибрати тваринку. Затисни на предметі (миска, м\'ячик, будиночок, тарілка чи чашка в квартирі…) — переставиш, R — повернути' },
   { id: 'food', icon: '🥕', name: 'Їжа', hint: 'Клік — покласти їжу. Затримай біля тваринки — погодувати з руки (треба довіра)' },
   { id: 'scoop', icon: '🧹', name: 'Совок', hint: 'Клік по какульці чи залишках їжі — у совок (вміщає 10). Повний совок висип у смітник 🗑️ у кутку вітальні, подвійний клік деінде — висипле на підлогу. Затисни і водь — почистити підстилку. Клік по котику — ругати, водь поруч — прогнати' },
   { id: 'water', icon: '💧', name: 'Глечик', hint: 'Затисни над поїлкою, щоб налити води' },
@@ -206,6 +207,8 @@ export class UI {
   food: FoodId = 'pellets'
   /** клітка, на яку дивиться камера: туди йдуть покупки */
   focusCage: number
+  /** фільтр магазину: null — все, вид — його товари, 'cat' — лише котячі речі */
+  private shopFilter: ShopFilter = null
   private modal: Modal | null = null
   private pot: FoodId[] = []
   private confirmReset = false
@@ -300,6 +303,10 @@ export class UI {
       if (!b || b.disabled) return
       const d = b.dataset
       if (d.close !== undefined) return this.close()
+      if (d.filter !== undefined) {
+        this.shopFilter = d.filter === 'all' ? null : d.filter === 'cat' ? 'cat' : (d.filter as Species)
+        this.render()
+      }
       if (d.buyItem) this.buyItem(d.buyItem as ItemId)
       if (d.buyFood) this.buyFood(d.buyFood as FoodId)
       if (d.buyCat) this.buyCat(d.buyCat as CatSex)
@@ -710,19 +717,28 @@ export class UI {
 
   private shopBody() {
     const s = this.s, c = this.cage
+    const f = this.shopFilter
+    const sec = shopSections(f)
     const residents = new Set(s.pets.filter((p) => p.cage === c.id).map((p) => p.species))
     // спершу те, що цікаве мешканцям цієї клітки
-    const items = (Object.keys(ITEMS) as ItemId[]).sort((a, b) => Number(!itemFits(a, residents)) - Number(!itemFits(b, residents)))
+    const items = (Object.keys(ITEMS) as ItemId[]).filter((id) => itemInShop(id, f))
+      .sort((a, b) => Number(!itemFits(a, residents)) - Number(!itemFits(b, residents)))
     const fans = (id: ItemId) => ITEMS[id].species!.map((sp) => SPECIES[sp].icon).join('')
     const next = c.size < 2 ? EXPAND_PRICE[c.size] : 0
     const full = s.pets.length >= MAX_PETS
     const climbersOnly = [...residents].every((sp) => SPECIES[sp].climber)
     const cagesFull = s.cages.length >= MAX_CAGES
+    const chips: [ShopFilter, string][] = [
+      [null, 'Усе'],
+      ...(Object.keys(SPECIES) as Species[]).filter((sp) => f === null || sp === f).map((sp) => [sp, `${SPECIES[sp].icon} ${SPECIES[sp].name}`] as [ShopFilter, string]),
+      ['cat', '🐈 Котики'],
+    ]
     return `
       <h2>🛒 Магазин <span>🪙 ${s.settings?.free ? '∞' : Math.floor(s.coins)}</span></h2>
       <p class="muted">Покупки — для клітки №${c.slot + 1}, на яку ти дивишся. Ходи квартирою клавішами WASD.</p>
-      <h3>Тваринки</h3>
-      <div class="list">${(Object.keys(SPECIES) as Species[]).map((sp) => {
+      <div class="chips">${chips.map(([v, label]) => `<button data-filter="${v ?? 'all'}" class="${f === v ? 'on' : ''}">${label}</button>`).join('')}</div>
+      ${sec.pets ? `<h3>Тваринки</h3>
+      <div class="list">${(Object.keys(SPECIES) as Species[]).filter((sp) => f === null || sp === f).map((sp) => {
         const home = this.homeFor(sp)
         const note = full ? `Максимум ${MAX_PETS} тваринок`
           : home.cage ? `Оселиться в клітці №${home.cage.slot + 1}${SPECIES[sp].climber ? ' · любить поверхи' : ' · лише одноповерхова клітка'}`
@@ -730,8 +746,8 @@ export class UI {
         return `<div class="row-item"><span class="ic">${SPECIES[sp].icon}</span>
           <div><b>${SPECIES[sp].name}</b><small>${note}</small></div>
           <button data-adopt="${sp}" ${full || !home.cage || !canPay(s, SPECIES[sp].price) ? 'disabled' : ''}>🪙 ${SPECIES[sp].price}</button></div>`
-      }).join('')}</div>
-      <h3>Котики</h3>
+      }).join('')}</div>` : ''}
+      ${sec.cats ? `<h3>Котики</h3>
       <p class="muted">${s.cats.length
         ? `Уже живуть: ${s.cats.map((k) => `${k.name} ${sexIcon(k.sex)}${isKitten(k) ? ' (кошеня)' : ''}${k.pregnancy ? ' 🤰' : ''}${k.fav ? ` (улюблена: ${CAT_GEAR[k.fav].icon})` : ''}`).join(', ')}. Котик і кішечка заведуть кошенят.`
         : 'Котика ще нема. Котик і кішечка разом заведуть кошенят.'}</p>
@@ -746,8 +762,8 @@ export class UI {
         return `<div class="row-item"><span class="ic">${g.icon}</span>
           <div><b>${g.name}</b><small>${g.desc}${n ? ` · у квартирі: ${n}` : ''}</small></div>
           <button data-buy-gear="${id}" ${!canPay(s, g.price) ? 'disabled' : ''}>🪙 ${g.price}</button></div>`
-      }).join('')}</div>
-      <h3>Клітки</h3>
+      }).join('')}</div>` : ''}
+      ${sec.cages ? `<h3>Клітки</h3>
       <div class="list">
         <div class="row-item"><span class="ic">↔️</span>
           <div><b>Розширити клітку №${c.slot + 1}</b><small>${c.size < 2
@@ -765,20 +781,20 @@ export class UI {
         <div class="row-item"><span class="ic">🏠</span>
           <div><b>Нова одноповерхова клітка</b><small>${cagesFull ? 'Більше столів у вітальні не вміститься' : 'Для свинок і кроликів, або щоб розселити тих, хто не ладнає'}</small></div>
           <button data-buy-cage="0" ${cagesFull || !canPay(s, CAGE_PRICE) ? 'disabled' : ''}>🪙 ${CAGE_PRICE}</button></div>
-      </div>
-      <h3>Обладнання для клітки №${c.slot + 1}</h3>
+      </div>` : ''}
+      ${sec.equip ? `<h3>Обладнання для клітки №${c.slot + 1}</h3>
       <div class="list">${items.map((id) => {
         const it = ITEMS[id], own = c.owned.includes(id)
         return `<div class="row-item"><span class="ic">${it.icon}</span>
           <div><b>${it.name}</b><small>${it.desc}${it.species ? ` · ${fans(id)}` : ''}${!itemFits(id, residents)
             ? ` · <span class="warn">мешканцям №${c.slot + 1} нецікаво</span>` : ''}</small></div>
           <button data-buy-item="${id}" ${own || !canPay(s, it.price) ? 'disabled' : ''}>${own ? 'Є' : `🪙 ${it.price}`}</button></div>`
-      }).join('')}</div>
-      <h3>Продукти</h3>
+      }).join('')}</div>` : ''}
+      ${sec.food ? `<h3>Продукти</h3>
       <div class="list">${INGREDIENTS.map((id) => `
         <div class="row-item"><span class="ic">${FOODS[id].icon}</span>
           <div><b>${FOODS[id].name}</b><small>у запасі: ${this.count(id)}</small></div>
-          <button data-buy-food="${id}" ${!canPay(s, FOODS[id].price) ? 'disabled' : ''}>🪙 ${FOODS[id].price}</button></div>`).join('')}</div>`
+          <button data-buy-food="${id}" ${!canPay(s, FOODS[id].price) ? 'disabled' : ''}>🪙 ${FOODS[id].price}</button></div>`).join('')}</div>` : ''}`
   }
 
   private adoptBody() {

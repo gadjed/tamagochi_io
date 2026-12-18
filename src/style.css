@@ -51,6 +51,8 @@ button.danger { margin-top: 16px; background: #ffe3e3; color: #c92a2a; }
 .card li.locked { opacity: .5; }
 .card .x { position: absolute; top: 12px; right: 12px; }
 .list { display: grid; gap: 6px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 4px; }
+.chips button { padding: 5px 12px; border-radius: 999px; background: #f8f1e7; font-size: 13px; }
 .row-item { display: grid; grid-template-columns: 34px 1fr auto; gap: 10px; align-items: center; background: #fff; padding: 8px; border-radius: 14px; }
 .row-item .ic { font-size: 26px; text-align: center; }
 .row-item b { display: block; font-size: 14px; }
