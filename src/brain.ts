@@ -139,6 +139,8 @@ type Kind =
   | 'flee' | 'hide' | 'petted' | 'chase'
   /** витівки: чухається, витягується, лежить на боці, перекидається; кувырок і стрибки — за видом */
   | 'itch' | 'rearLick' | 'stretch' | 'lieSide' | 'roll' | 'somersault' | 'hop'
+  /** шиншила сама купається в піску з миски */
+  | 'dustbath'
   | 'held' | 'fall' | 'bath' | 'trick'
   | 'meet' | 'await' | 'follow' | Meeting
 
@@ -206,6 +208,8 @@ export class Brain {
   roamT = 0
   /** коли знову можна підказати, що гризе клітку */
   private gnawSaid = 0
+  /** підказка «шиншила купається» — раз на кілька хвилин */
+  private dustSaid = 0
   private climb: { r: Ramp; up: boolean; k: number } | null = null
   /** прохід крізь двері: куди йти після дверей */
   private passTo: { x: number; z: number } | null = null
@@ -238,7 +242,7 @@ export class Brain {
     if (this.climb) {
       const { r, up, k } = this.climb
       const a = up ? r.lo : r.hi, b = up ? r.hi : r.lo
-      const arc = r.kind === 'jump' ? 4 * JUMP_ARC * k * (1 - k) : 0
+      const arc = this.jumpsOn(r) ? 4 * JUMP_ARC * k * (1 - k) : 0
       return THREE.MathUtils.lerp(L[a.lvl].y, L[b.lvl].y, k) + arc
     }
     return L[this.lvl]?.y ?? 0
@@ -446,6 +450,8 @@ export class Brain {
     }
     if (st.trust > 55) opts.push(['approach', tr.curiosity * 0.6 * active])
     opts.push(...this.anticOpts(active))
+    // шиншила сама купається в піску, коли хутро тьмяніє
+    if (this.uses('sand') && st.fur < 80) opts.push(['dustbath', (80 - st.fur) * 0.6 * active])
     if (this.socialCd <= 0 && this.sociable().length) {
       opts.push(['meet', (25 + tr.curiosity * 0.3 + tr.affection * 0.3) * active * (0.5 + vig)])
     }
@@ -667,6 +673,11 @@ export class Brain {
       case 'roll': return this.start('roll', { phase: 'do', dur: 1.4 })
       case 'somersault': return this.start('somersault', { phase: 'do', dur: 1.0 })
       case 'hop': return this.start('hop', { phase: 'do', dur: 1.6 })
+      case 'dustbath': {
+        // підходить до миски спереду — самої миски (перешкоди) не торкається
+        const S = this.spots.sand
+        return this.start('dustbath', { ...txz(turn(S, 0, 1.0)), dur: rand(6, 9), lvl: S.lvl ?? 0 })
+      }
       case 'approach': return this.start('approach', { tx: rand(-2, 2), tz: front, dur: rand(2, 4) })
       case 'follow': return this.start('follow', { dur: rand(4, 8) })
       case 'meet': {
@@ -749,6 +760,7 @@ export class Brain {
     this.fear = clamp(this.fear + (gain - 16) * dt)
     this.trustPenaltyCd -= dt
     this.gnawSaid -= dt
+    this.dustSaid -= dt
     this.scaleSaid -= dt
   }
 
@@ -1121,6 +1133,17 @@ export class Brain {
       case 'hide':
         if (a.t > a.dur && this.fear < 25) this.decide()
         break
+      case 'dustbath':
+        // качається в піску: хутро відновлюється
+        if (a.phase === 'do') {
+          st.fur = clamp(st.fur + 9 * dt)
+          if (this.dustSaid <= 0) {
+            this.dustSaid = 240
+            this.hooks.say(`🐭 ${this.p.name} купається в піску — хутро знову пухнасте!`)
+          }
+          if (a.t > a.dur) this.decide()
+        }
+        break
       case 'hop':
         // три скоки на місці
         this.y = Math.abs(Math.sin((a.t / 0.5) * Math.PI)) * 0.3
@@ -1183,6 +1206,12 @@ export class Brain {
   /** чи вміє цей вид так перебратися: драбинки клітки — всі; стрибок чи оббивка в квартирі — за видом */
   private canUse(r: Ramp) {
     return !r.kind || r.kind === SPECIES[this.p.species].perch
+  }
+
+  /** чи перескакує тваринка цей перехід стрибком (дугою), а не лізе: стрибкові переходи — за видом,
+   * а драбинки клітки стрибуча тваринка (шиншила) теж перестрибує дугою */
+  jumpsOn(r: Ramp) {
+    return r.kind === 'jump' || (!r.kind && SPECIES[this.p.species].perch === 'jump')
   }
 
   /** скільки переходів (драбинок, стрибків, підйомів по оббивці) від кожного поверху до tl; недосяжні — Infinity */
@@ -1367,7 +1396,7 @@ export class Brain {
     const horiz = Math.hypot(b.x - a.x, b.z - a.z)
     const rise = L[b.lvl].y - L[a.lvl].y
     const len = Math.hypot(horiz, rise) || 1
-    const jump = c.r.kind === 'jump'
+    const jump = this.jumpsOn(c.r)
     // стрибок — швидкий, дугою (див. base); лізти — повільно, тіло вздовж стінки
     c.k = Math.min(1, c.k + (jump ? dt / JUMP_TIME : (pace * 0.55 * dt) / len))
     this.x = THREE.MathUtils.lerp(a.x, b.x, c.k)

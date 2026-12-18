@@ -285,6 +285,13 @@ export class Equipment {
       )
     }
 
+    if (has('sand')) {
+      // миска з піском: шиншила в ній купається сама
+      const g = new THREE.Group()
+      g.add(bowl(0xd9c49a), at(cyl(0xf1e2b8, 0.55, 0.55, 0.08), 0, 0.2, 0))
+      obstacle(put('sand', g), 0, 0, 0.55)
+    }
+
     if (has('chew')) {
       const g = new THREE.Group()
       const log = cyl(0x8a5a32, 0.28, 0.28, 1.3)

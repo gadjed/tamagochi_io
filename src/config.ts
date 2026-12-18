@@ -47,7 +47,7 @@ export function cookResult(a: FoodId, b: FoodId): FoodId {
 }
 
 export type ItemId =
-  | 'house' | 'bottle' | 'wheel' | 'hayrack' | 'ball' | 'chew' | 'tunnel' | 'litter' | 'bed' | 'hut' | 'hammock'
+  | 'house' | 'bottle' | 'wheel' | 'hayrack' | 'ball' | 'chew' | 'tunnel' | 'litter' | 'bed' | 'hut' | 'hammock' | 'sand'
 
 export interface ItemDef {
   name: string
@@ -78,6 +78,7 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   hayrack: { name: 'Сінниця', icon: '🌾', price: 100, desc: 'Висить на стінці клітки: травоїдні самі їдять сіно, коли голодні', species: ['guinea', 'rabbit', 'chinchilla'], r: 1.1, floor: true, wall: true },
   wheel: { name: 'Колесо', icon: '🎡', price: 120, desc: 'Бігати в колесі й веселитися', species: ['hamster', 'chinchilla'], r: 1.3, floor: true },
   tunnel: { name: 'Тунель', icon: '🌈', price: 140, desc: 'Пробіжки крізь тунель', r: 1.6, floor: true },
+  sand: { name: 'Миска з піском', icon: '🏖️', price: 60, desc: 'Шиншила сама купається в піску, коли хутро тьмяніє', species: ['chinchilla'], r: 0.8, floor: true },
 }
 
 /** де стоїть предмет: x, z у клітці (чи квартирі), поверх і поворот чвертями оберту (0…3) */
@@ -225,7 +226,7 @@ export const WALL_GAP = 0.35
 export const WALL_HALF = 1.05
 
 export interface Spot { x: number; z: number; lvl?: number; rot?: number }
-export type Spots = Record<'food' | 'water' | 'house' | 'wheel' | 'hayrack' | 'litter' | 'tunnel' | 'chew' | 'bed' | 'hut' | 'hammock', Spot>
+export type Spots = Record<'food' | 'water' | 'house' | 'wheel' | 'hayrack' | 'litter' | 'tunnel' | 'chew' | 'bed' | 'hut' | 'hammock' | 'sand', Spot>
 
 /** місця обладнання прив'язані до стінок, тож у ширшій клітці воно розходиться */
 export function spots(d: Dims): Spots {
@@ -243,6 +244,7 @@ export function spots(d: Dims): Spots {
     bed: { x: 2.6, z: D - 1.3 },
     hut: { x: -0.6, z: D - 1.4 },
     hammock: { x: -W + 2.4, z: -D + 1.6 },
+    sand: { x: W - 2.2, z: 0.4 },
   }
 }
 

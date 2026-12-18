@@ -114,3 +114,42 @@ describe('котики вилизують одне одного й цензур�
     expect(a.censored).toBe(true)
   })
 })
+
+describe('шиншила: стрибки між поверхами й миска з піском', () => {
+  it('на драбинках клітки шиншила перестрибує дугою, хом’як — лізе', () => {
+    const ramp = { lo: { x: 0, z: 0, lvl: 0 }, hi: { x: 0, z: 1, lvl: 1 } }
+    const chin = petBrains(newGame('chinchilla', 'Ш', seeded(1), undefined, 'f'), new CageView(newGame('chinchilla', 'Ш', seeded(1), undefined, 'f').cages[0]))[0]
+    const ham = petBrains(newGame('hamster', 'Х', seeded(1), undefined, 'f'), new CageView(newGame('hamster', 'Х', seeded(1), undefined, 'f').cages[0]))[0]
+    expect(chin.jumpsOn(ramp)).toBe(true)
+    expect(ham.jumpsOn(ramp)).toBe(false)
+  })
+
+  it('миска з піском — лише для шиншил: хом’як її не використовує', () => {
+    const s = newGame('hamster', 'Х', seeded(2), undefined, 'f')
+    s.cages[0].owned.push('sand')
+    const [b] = petBrains(s, new CageView(s.cages[0]))
+    b.p.stats.fur = 10
+    for (let i = 0; i < 4000; i++) {
+      b.update(0.05, idle)
+      expect(b.act.kind).not.toBe('dustbath')
+    }
+  })
+
+  it('шиншила з тьмяним хутром іде до миски з піском і купається — хутро відновлюється', () => {
+    const s = newGame('chinchilla', 'Ш', seeded(4), undefined, 'f')
+    s.cages[0].owned.push('sand')
+    const view = new CageView(s.cages[0])
+    const [b] = petBrains(s, view)
+    b.p.stats.fur = 20
+    let bathed = false
+    for (let i = 0; i < 6000 && !bathed; i++) {
+      b.update(0.05, idle)
+      if (b.act.kind === 'dustbath' && b.act.phase === 'do') bathed = true
+    }
+    expect(bathed).toBe(true)
+    // купається й хутро відновлюється
+    const before = b.p.stats.fur
+    for (let i = 0; i < 40; i++) b.update(0.05, idle)
+    expect(b.p.stats.fur).toBeGreaterThan(before)
+  })
+})

@@ -654,6 +654,14 @@ export class PetModel {
         this.whole.position.y = this.topY * 0.5
         break
       }
+      case 'dustbath': {
+        // качається в піску: тулуб перекочується з боку на бік, лапки загрібають
+        b.position.y = -0.06
+        b.rotation.z = Math.sin(st.t * 4) * 0.7
+        this.head.rotation.x = 0.25
+        this.legs.forEach((leg, i) => { leg.rotation.x = Math.sin(st.t * 6 + i * 1.3) * 0.5 })
+        break
+      }
       case 'hop': {
         // скік: задні лапки відштовхуються в польоті
         const air = Math.abs(Math.sin((st.actT / 0.5) * Math.PI))
