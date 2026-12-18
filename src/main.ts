@@ -1483,6 +1483,8 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   let last = performance.now()
   let t = 0
   let saveIn = 5
+  // нори перераховують сітку підлоги — не щокадру, а раз на чверть секунди
+  let heapsIn = 0
   let incomeIn = 20
   let lightIn = 60
   let goalsIn = 1
@@ -1731,7 +1733,6 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       updateBall(ce, dt)
       viewOf(ce).eq.update(ce.cage)
       viewOf(ce).setDirt(ce.cage.dirt)
-      viewOf(ce).setHeaps(ce.cage.heaps ?? [])
     }
     placeLabels()
 
@@ -1779,6 +1780,10 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       incomeIn = 20
       for (const pe of pets.values()) if (mood(pe.pet, pe.ce.cage) > 70) s.coins += 2
     }
+    if ((heapsIn -= dt) <= 0) {
+      heapsIn = 0.25
+      for (const ce of cages.values()) viewOf(ce).setHeaps(ce.cage.heaps ?? [])
+    }
     if ((saveIn -= dt) <= 0) { saveIn = 5; save() }
     if ((lightIn -= dt) <= 0) { lightIn = 60; if (persistent) world.updateLight() }
     if ((goalsIn -= dt) <= 0) {
@@ -1803,9 +1808,19 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     if (first.ce === room) flyToPet(first)
   }
 
+  // адаптивна якість: якщо кадри довго довгі (слабкий комп), знижуємо пікселі й тіні; після зниження — пауза
+  let frameMs = 16
+  let qualityCooldown = 6000
   function frame(now: number) {
-    const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000))
+    const raw = Math.min(250, Math.max(0, now - last))
+    const dt = Math.min(0.05, Math.max(0.001, raw / 1000))
     last = now
+    frameMs += (raw - frameMs) * 0.01
+    qualityCooldown -= raw
+    if (qualityCooldown <= 0 && frameMs > 33 && world.lowerQuality()) {
+      frameMs = 16
+      qualityCooldown = 6000
+    }
     step(dt)
     world.render()
     requestAnimationFrame(frame)

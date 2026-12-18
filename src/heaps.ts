@@ -5,6 +5,8 @@ export interface Heap { x: number; z: number; h: number }
 
 /** найглибша нора, на яку хом'як може розрити підстилку (м) */
 export const HOLE_MAX = 0.3
+/** найбільше нір у клітці: далі копання лише поглиблює найближчу (інакше масив і перерахунок підлоги ростуть без кінця) */
+export const MAX_HOLES = 40
 /** на якій відстані від центру копання нора ще та сама */
 const SAME_HOLE = 0.35
 /** менше — вважається вирівняним і зникає */
@@ -17,6 +19,13 @@ export function digHole(heaps: Heap[], x: number, z: number, amount: number): vo
   for (const hp of heaps) {
     const d = Math.hypot(hp.x - x, hp.z - z)
     if (d < bestD) { bestD = d; best = hp }
+  }
+  if (!best && heaps.length >= MAX_HOLES) {
+    // місце скінчилось — поглиблюємо найближчу будь-яку, нових не додаємо
+    for (const hp of heaps) {
+      const d = Math.hypot(hp.x - x, hp.z - z)
+      if (!best || d < Math.hypot(best.x - x, best.z - z)) best = hp
+    }
   }
   if (!best) {
     heaps.push({ x, z, h: -Math.min(HOLE_MAX, amount) })

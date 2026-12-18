@@ -56,8 +56,7 @@ export class World {
 
     this.sun.castShadow = true
     // на телефоні тіні в половину роздільності — менше навантаження на GPU
-    const shadowSize = touch ? 2048 : 4096
-    this.sun.shadow.mapSize.set(shadowSize, shadowSize)
+    this.sun.shadow.mapSize.set(2048, 2048)
     const sc = this.sun.shadow.camera
     sc.left = -28; sc.right = 28; sc.top = 28; sc.bottom = -28; sc.near = 1; sc.far = 80
     this.sun.shadow.bias = -0.0005
@@ -189,6 +188,26 @@ export class World {
     this.sun.intensity = 0.7 + 1.7 * day
     this.hemi.intensity = 0.65 + 0.65 * day
     this.scene.background = new THREE.Color(0x2b2d42).lerp(new THREE.Color(0xf7ece1), day)
+  }
+
+  /** рівні якості: 0 — повна; 1 — менші пікселі й тіні; 2 — найлегша (для слабких компів) */
+  private quality = 0
+  get qualityLevel() {
+    return this.quality
+  }
+
+  /** знижує навантаження на GPU на слабкому пристрої; вище за рівень не піднімається */
+  lowerQuality(): boolean {
+    if (this.quality >= 2) return false
+    this.quality += 1
+    const pr = [Math.min(devicePixelRatio, 2), Math.min(devicePixelRatio, 1.25), 1][this.quality]
+    const shadow = [2048, 1024, 512][this.quality]
+    this.renderer.setPixelRatio(pr)
+    this.sun.shadow.mapSize.set(shadow, shadow)
+    this.sun.shadow.map?.dispose()
+    this.sun.shadow.map = null
+    this.resize()
+    return true
   }
 
   resize() {

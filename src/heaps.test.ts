@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { HOLE_MAX, digHole, levelHeaps, type Heap } from './heaps'
+import { HOLE_MAX, MAX_HOLES, digHole, levelHeaps, type Heap } from './heaps'
 
 describe('нори в підстилці', () => {
   it('копання в одному місці поглиблює ту саму нору, а не створює нову', () => {
@@ -20,6 +20,12 @@ describe('нори в підстилці', () => {
     const hs: Heap[] = []
     digHole(hs, 0, 0, 0.2)
     expect(hs[0].h).toBeLessThan(0)
+  })
+
+  it('нір не більше MAX_HOLES, навіть коли хом’як риє скрізь', () => {
+    const hs: Heap[] = []
+    for (let i = 0; i < MAX_HOLES * 3; i++) digHole(hs, i * 1.0, (i % 7) * 1.0, 0.05)
+    expect(hs.length).toBeLessThanOrEqual(MAX_HOLES)
   })
 
   it('далекі копання — різні нори', () => {

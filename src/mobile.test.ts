@@ -110,7 +110,8 @@ describe('дотик на сцені', () => {
     expect(world).toMatch(/touches = \{ ONE: null, TWO: THREE\.TOUCH\.DOLLY_ROTATE \}/)
   })
 
-  it('тіні на телефоні менші (2048), на комп’ютері — 4096', () => {
-    expect(world).toMatch(/touch \? 2048 : 4096/)
+  it('тіні 2048 на всіх, а слабкий пристрій знижує якість адаптивно', () => {
+    expect(world).toMatch(/mapSize\.set\(2048, 2048\)/)
+    expect(world).toMatch(/lowerQuality\(\)/)
   })
 })
