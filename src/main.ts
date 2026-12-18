@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import './style.css'
+import { digHole, levelHeaps } from './heaps'
 import { Brain, inRect, zoneOf, type Env, type FoodDrop, type HandInfo } from './brain'
 import { CatBrain, type CatEvent } from './cat'
 import {
@@ -13,7 +14,7 @@ import {
   conceiveCat, isKitten, makeCat, sexIcon, tickCatTech, type CatGear,
 } from './cats'
 import { NavGrid } from './nav'
-import { checkAchievements, describeNews, rollDay, track, type GoalEvent, type GoalNews } from './goals'
+import { checkAchievements, checkUrgent, describeNews, rollDay, track, type GoalEvent, type GoalNews } from './goals'
 import type { Look } from './look'
 import { CAT_BOWL, CAT_WATER, FLOOR_Y, TRASH, type Apartment } from './scene/apartment'
 import { CageView } from './scene/cageView'
@@ -505,6 +506,15 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       const i = list.indexOf(drop)
       if (i >= 0) list.splice(i, 1)
       drop.mesh.removeFromParent()
+    },
+    dig(b: Brain, x: number, z: number, dt: number) {
+      const ce = pets.get(b.p.id)!.ce
+      // копають лише в клітці; у квартирі підлога — не підстилка
+      if (ce === room || !ce.cage) return
+      const c = ce.cage
+      c.heaps ??= []
+      const L = ce.view.levels[0]
+      digHole(c.heaps, THREE.MathUtils.clamp(x, L.minX, L.maxX), THREE.MathUtils.clamp(z, L.minZ, L.maxZ), 0.15 * dt)
     },
     poop(b: Brain, x: number, z: number) {
       const ce = pets.get(b.p.id)!.ce
@@ -1459,6 +1469,9 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     if (kind === 'drink') sound.play('slurp', 0.35, vol)
     if (kind === 'wheel') say('wheel', 4, () => sound.play('creak', 0.6, vol))
     if (kind === 'petted' && speed > 0.3) sound.play('purr', 0.9, vol)
+    // шиншила качається в піску: шелест із паузами
+    if (kind === 'dustbath') sound.play('sand', 0.9, vol * 0.7)
+    if (kind === 'dig') sound.play('sand', 0.6, vol * 0.5)
     if (kind === 'bath' && speed > 0.3) {
       const b = SPECIES[pe.pet.species].bath
       sound.play(b === 'sand' ? 'sand' : b === 'water' ? 'splash' : 'brush', 0.45, vol)
@@ -1626,6 +1639,8 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     speed += (Math.min(raw, 40) - speed) * (1 - Math.exp(-10 * dt))
     if (pressed && ui.tool === 'scoop' && curCe) {
       curCe.cage.dirt = clamp(curCe.cage.dirt - prev.distanceTo(cursor) * 0.9)
+      // совок розрівнює підстилку, по якій водять
+      if (curCe.cage.heaps?.length) levelHeaps(curCe.cage.heaps, local.x, local.z, prev.distanceTo(cursor) * 0.5)
       scoopAt()
     }
     if (pressed && ui.tool === 'water' && curCe) {
@@ -1704,6 +1719,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       const emotion = pe === sel ? selEmotion : b.emotion()
       pe.model.animate(dt, {
         speed: inWheel ? 3 : b.speed, emotion, action: b.anim(), t, actT: b.act.t,
+        air: b.y > 0.02, roll: b.fallRoll, flip: b.fallFlip,
         fur: pe.pet.stats.fur, belly: pregnancyProgress(pe.pet),
       })
       if (pe.ce === room && !pe.homeWarned && homesick(pe.pet, b.roamT)) {
@@ -1715,6 +1731,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       updateBall(ce, dt)
       viewOf(ce).eq.update(ce.cage)
       viewOf(ce).setDirt(ce.cage.dirt)
+      viewOf(ce).setHeaps(ce.cage.heaps ?? [])
     }
     placeLabels()
 
@@ -1770,7 +1787,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
         ui.toast('☀️ Новий день — нові завдання!')
         ui.renderGoals(true)
       }
-      announce(checkAchievements(s))
+      announce([...checkUrgent(s), ...checkAchievements(s)])
       ui.renderGoals()
     }
     selEmotion = sel.brain.emotion()

@@ -81,6 +81,8 @@ button.danger { margin-top: 16px; background: #ffe3e3; color: #c92a2a; }
 
 .badge { margin-left: 4px; padding: 1px 7px; border-radius: 99px; background: #ffe8cc; font-size: 12px; }
 .badge.ok { background: #d3f9d8; }
+.badge.warn { background: #ffd6d6; }
+.task.urgent { border-left: 3px solid #e03131; }
 .task .bar-mini { height: 6px; margin: 5px 0 3px; border-radius: 99px; background: #eee4d8; overflow: hidden; }
 .task .bar-mini em { display: block; height: 100%; border-radius: 99px; background: #f08c00; transition: width .2s; }
 .task.done .bar-mini em { background: #40c057; }

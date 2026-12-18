@@ -1,7 +1,7 @@
 // Витівки: тваринки й котики чухаються, витягуються, лежать на боці, перекидаються, стрибають,
 // вилизують зад (з цензурою) і одне одного. Перевіряємо правила, а не точні пози (їх видно лише в грі).
 import { describe, expect, it } from 'vitest'
-import { Brain, antics, type FoodDrop, type HandInfo } from './brain'
+import { Brain, DIG_REACH, antics, type FoodDrop, type HandInfo } from './brain'
 import { CatBrain } from './cat'
 import { Apartment } from './scene/apartment'
 import { CageView } from './scene/cageView'
@@ -17,11 +17,11 @@ const idle: HandInfo = {
 }
 
 /** тваринки клітки з мозком, як у симуляції ШІ */
-function petBrains(s: Save, view: CageView) {
+function petBrains(s: Save, view: CageView, onDig: (b: Brain, x: number, z: number, dt: number) => void = () => {}) {
   const foods: FoodDrop[] = []
   const brains: Brain[] = []
   const hooks = {
-    ate() {}, poop() {}, say() {}, takeFood() {}, parted() {},
+    ate() {}, poop() {}, say() {}, takeFood() {}, parted() {}, dig: onDig,
     meet: (a: Brain, b: Brain): Meeting => meet(s, a.p, b.p, overcrowd(s, view.cage)),
   }
   for (const p of s.pets) {
@@ -60,7 +60,8 @@ describe('тваринка показує витівку', () => {
     b.force('rearLick')
     expect(b.censored).toBe(true)
     for (let i = 0; i < 200; i++) b.update(0.05, idle)
-    expect(b.censored).toBe(false)
+    // цензура — рівно тоді, коли зараз вилизує зад (після витівки може початися інша)
+    expect(b.censored).toBe(b.act.kind === 'rearLick')
   })
 
   it('кожна витівка для свого виду тримає тваринку в клітці й не піднімає її вище 0,5', () => {
@@ -73,6 +74,8 @@ describe('тваринка показує витівку', () => {
         b.force(k)
         for (let i = 0; i < 60; i++) {
           b.update(0.05, idle)
+          // висота — про саму витівку; коли вона скінчилась, мозок може обрати й лізіння по ґратах
+          if (b.act.kind !== k) break
           expect(b.y).toBeLessThanOrEqual(0.5)
           expect(Number.isFinite(b.x) && Number.isFinite(b.z)).toBe(true)
           expect(rect.minX - 1e-6 <= b.x && b.x <= rect.maxX + 1e-6).toBe(true)
@@ -151,5 +154,74 @@ describe('шиншила: стрибки між поверхами й миска
     const before = b.p.stats.fur
     for (let i = 0; i < 40; i++) b.update(0.05, idle)
     expect(b.p.stats.fur).toBeGreaterThan(before)
+  })
+})
+
+describe('хом’як копає підстилку', () => {
+  it('хом’як час від часу копає, шиншила — ні', () => {
+    const hs = newGame('hamster', 'Х', seeded(9), undefined, 'f')
+    hs.cages[0].owned.push('wheel')
+    let digs = 0
+    const [h] = petBrains(hs, new CageView(hs.cages[0]), (b, x, z) => {
+      digs++
+      // нора риється перед мордою, не під тваринкою
+      expect(Math.hypot(x - b.x, z - b.z)).toBeCloseTo(DIG_REACH, 5)
+    })
+    h.force('dig')
+    for (let i = 0; i < 200; i++) h.update(0.05, idle)
+    expect(digs).toBeGreaterThan(0)
+
+    const cs = newGame('chinchilla', 'Ш', seeded(9), undefined, 'f')
+    let chinDigs = 0
+    const [c] = petBrains(cs, new CageView(cs.cages[0]), () => chinDigs++)
+    for (let i = 0; i < 36000; i++) c.update(0.05, idle)
+    expect(chinDigs).toBe(0)
+  })
+})
+
+describe('падіння з стінки', () => {
+  it('падає з прискоренням, ударяється, і лише після приземлення перекидається на спинку', () => {
+    const s = newGame('hamster', 'Х', seeded(6), undefined, 'f')
+    const view = new CageView(s.cages[0])
+    const [b] = petBrains(s, view)
+    b.y = 1.5
+    b.fallV = 0
+    b.fallRoll = 0
+    b.fallFrom = 1.5
+    ;(b as unknown as { act: object }).act = { kind: 'flop', phase: 'do', t: 0, dur: 9, tx: b.x, tz: b.z, fx: b.x - 0.5, fz: b.z }
+    const ys: number[] = []
+    for (let i = 0; i < 20; i++) { b.update(0.01, idle); ys.push(b.y) }
+    // перші 0,1 с падає повільніше, ніж 0,1–0,2 с — гравітація
+    const drop1 = ys[0] - ys[9], drop2 = ys[9] - ys[19]
+    expect(drop2).toBeGreaterThan(drop1)
+    // поки в повітрі — не перекинута
+    expect(b.fallRoll).toBe(0)
+    // приземлилась і перекинулась
+    for (let i = 0; i < 300; i++) b.update(0.01, idle)
+    expect(b.y).toBe(0)
+    expect(b.fallRoll).toBeGreaterThan(0.9)
+  })
+})
+
+describe('перекидання залежить від висоти', () => {
+  it('з низької висоти приземляється на лапки, з великої — перекидається на спинку', () => {
+    const one = () => {
+      const s = newGame('hamster', 'Х', seeded(7), undefined, 'f')
+      return petBrains(s, new CageView(s.cages[0]))[0]
+    }
+    const low = one(), high = one()
+    for (const [b, h] of [[low, 0.6], [high, 1.8]] as const) {
+      b.y = h
+      b.fallV = 0
+      b.fallRoll = 0
+      b.fallFrom = h
+      ;(b as unknown as { act: object }).act = { kind: 'flop', phase: 'do', t: 0, dur: h > 1.2 ? 9 : 0.6, tx: b.x, tz: b.z, fx: b.x - 0.5, fz: b.z }
+    }
+    for (let i = 0; i < 300; i++) { low.update(0.01, idle); high.update(0.01, idle) }
+    expect(low.fallFlip).toBe(false)
+    expect(low.fallRoll).toBe(0)
+    expect(low.act.kind).not.toBe('flop')
+    expect(high.fallFlip).toBe(true)
+    expect(high.fallRoll).toBeGreaterThan(0.9)
   })
 })

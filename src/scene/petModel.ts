@@ -7,6 +7,12 @@ import { makePainter } from './petPaint'
 import { at, ball, cyl, mat } from './prims'
 
 type AnimState = {
+  /** у повітрі (падає) */
+  air?: boolean
+  /** ступінь перекидання на спинку після падіння, 0…1 */
+  roll?: number
+  /** падає з висоти — перекидається на спинку */
+  flip?: boolean
   speed: number
   emotion: Emotion
   action: string
@@ -598,16 +604,33 @@ export class PetModel {
         this.head.rotation.x = -0.35
         break
       }
-      case 'flop':
+      case 'flop': {
+        // падіння зі стінки: тіло відхилене назад, лапки розкидані; на землі плавно перекидається на спинку
+        // з низу приземляється на лапки — без перекидання
+        const roll = st.flip ? st.roll ?? 1 : 0
+        this.whole.rotation.x = st.flip ? -0.6 * (1 - roll) : st.air ? -0.2 : 0
+        this.whole.rotation.z = Math.PI * roll
+        this.whole.position.y = this.topY * Math.sin(roll * Math.PI / 2)
+        // у повітрі лапки розкидані, на землі — дриґаються
+        this.legs.forEach((leg, i) => {
+          leg.rotation.x = st.air ? 0.9 * Math.sin(st.t * 14 + i * 1.3) - 0.3 : Math.sin(st.t * 16 + i * 1.7) * 0.7
+        })
+        // отетеріла: голова відвернута назад і звисає, хитається з боку на боку
+        const k = st.flip ? Math.max(0.4, roll) : 0
+        this.head.rotation.y = Math.PI * 0.75 * k + Math.sin(st.t * 5) * 0.2 * k
+        this.head.rotation.x = 0.5 * k + Math.sin(st.t * 11) * 0.25 * k
+        this.head.rotation.z = Math.sin(st.t * 7) * 0.35 * k
+        break
+      }
       case 'rollover': {
-        // на спинці: живіт догори, лапки дриґаються в повітрі; rollover — перевертається назад
-        const k = st.action === 'flop' ? Math.min(1, st.actT / 0.25) : 1 - Math.min(1, st.actT / 0.5)
-        this.whole.rotation.z = Math.PI * k * (st.action === 'flop' ? 1 : -1)
+        // перевертається назад на лапки
+        const k = 1 - Math.min(1, st.actT / 0.5)
+        this.whole.rotation.x = 0
+        this.whole.rotation.z = -Math.PI * k
         this.whole.position.y = this.topY * Math.sin(k * Math.PI / 2)
-        if (st.action === 'flop') {
-          this.legs.forEach((leg, i) => { leg.rotation.x = Math.sin(st.t * 16 + i * 1.7) * 0.7 })
-          this.head.rotation.x = Math.sin(st.t * 3) * 0.2
-        }
+        this.head.rotation.y = Math.PI * 0.75 * k + Math.sin(st.t * 5) * 0.2 * k
+        this.head.rotation.x = 0.5 * k + Math.sin(st.t * 11) * 0.25 * k
+        this.head.rotation.z = Math.sin(st.t * 7) * 0.35 * k
         break
       }
       case 'itch': {
@@ -652,6 +675,12 @@ export class PetModel {
         const k = Math.min(1, st.actT / 1.0)
         this.whole.rotation.x = k * Math.PI * 2
         this.whole.position.y = this.topY * 0.5
+        break
+      }
+      case 'dig': {
+        // ніс у підстилку, лапки по черзі загрібають
+        this.head.rotation.x = 0.7
+        this.legs.forEach((leg, i) => { leg.rotation.x = Math.sin(st.t * 9 + i * Math.PI) * 0.9 })
         break
       }
       case 'dustbath': {

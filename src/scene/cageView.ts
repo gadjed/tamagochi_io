@@ -1,6 +1,11 @@
 // Одна клітка на своєму столі: стіл, піддон, підстилка, прути, обладнання
 import * as THREE from 'three'
 import type { Level, Place, Ramp } from '../brain'
+import { HOLE_MAX, type Heap } from '../heaps'
+
+/** радіус нори в підлозі (м) і найглибше продавлювання — корпус лежить нижче */
+const HOLE_SIGMA = 0.35
+const HOLE_DEPTH_MAX = HOLE_MAX
 import { CAGE_STYLES, cageDims, SLOT_STEP, spots, TABLE_STYLES, TIER_Y, type Dims, type PlaceId, type Placement, type Spots } from '../config'
 import { resolve, type Area } from '../layout'
 import type { Cage } from '../state'
@@ -134,10 +139,23 @@ export class CageView implements Place {
       g.add(at(box(mat(table.legs, 0.8), tw - 1, 0.8, 0.3), 0, -1.3, -td / 2 + 0.8))
     }
 
-    // підстилка
-    this.floor = box(this.bedding, W * 2, 0.2, D * 2)
-    this.floor.position.y = -0.1
-    this.floor.castShadow = false
+    // підстилка: верхня поверхня — сітка, яку можна продавити в норах; під нею — корпус
+    const depth = 0.35
+    const base = box(this.bedding, W * 2, depth, D * 2)
+    base.position.y = -depth
+    base.castShadow = false
+    g.add(base)
+    for (const [x, z, sx, sz] of [[-W, 0, 0.05, D * 2], [W, 0, 0.05, D * 2], [0, -D, W * 2, 0.05], [0, D, W * 2, 0.05]] as const) {
+      const wall = box(this.bedding, sx, depth, sz)
+      wall.position.set(x, -depth / 2, z)
+      wall.castShadow = false
+      g.add(wall)
+    }
+    this.floorGeo = new THREE.PlaneGeometry(W * 2, D * 2, 48, 48)
+    this.floorGeo.rotateX(-Math.PI / 2)
+    this.floorBase = (this.floorGeo.attributes.position.array as Float32Array).slice()
+    this.floor = new THREE.Mesh(this.floorGeo, this.bedding)
+    this.floor.receiveShadow = true
     g.add(this.floor, this.shavings())
 
     // піддон
@@ -182,6 +200,11 @@ export class CageView implements Place {
       const shelf = box(board, sw, 0.14, depth)
       shelf.position.set(x0 + sw / 2, y - 0.07, -D + depth / 2)
       g.add(shelf)
+      // підстилка на поличці — той самий шар, що й на підлозі
+      const bed = box(this.bedding, sw - 0.12, 0.12, depth - 0.12)
+      bed.position.set(x0 + sw / 2, y + 0.06, -D + depth / 2 + 0.06)
+      bed.castShadow = false
+      g.add(bed)
       // кольоровий бортик спереду, щоб не впасти
       g.add(at(box(trayColor, sw, 0.3, 0.08), x0 + sw / 2, y + 0.1, front))
     }
@@ -214,6 +237,32 @@ export class CageView implements Place {
     }
     inst.receiveShadow = true
     return inst
+  }
+
+  private heapKey = ''
+  /** сітка підлоги: нори продавлюють її вершини */
+  floorGeo!: THREE.PlaneGeometry
+  private floorBase!: Float32Array
+
+  /** нори — плавні западини в підлозі (рівень поверхні справді опускається); перераховуються, лише коли змінилися */
+  setHeaps(heaps: Heap[]) {
+    const key = heaps.map((h) => `${h.x.toFixed(2)},${h.z.toFixed(2)},${h.h.toFixed(2)}`).join(';')
+    if (key === this.heapKey || !this.floorGeo) return
+    this.heapKey = key
+    const pos = this.floorGeo.attributes.position as THREE.BufferAttribute
+    const holes = heaps.filter((h) => h.h < 0)
+    const s2 = 2 * HOLE_SIGMA * HOLE_SIGMA
+    for (let i = 0; i < pos.count; i++) {
+      const x = this.floorBase[i * 3], z = this.floorBase[i * 3 + 2]
+      let dip = 0
+      for (const hp of holes) {
+        const dx = x - hp.x, dz = z - hp.z
+        dip += -hp.h * Math.exp(-(dx * dx + dz * dz) / s2)
+      }
+      pos.setY(i, -Math.min(dip, HOLE_DEPTH_MAX))
+    }
+    pos.needsUpdate = true
+    this.floorGeo.computeVertexNormals()
   }
 
   setDirt(dirt: number) {

@@ -5,7 +5,7 @@ import {
 } from './config'
 import { getAccount, isValidEmail } from './account'
 import type { Tool } from './scene/hand'
-import { ACHIEVEMENTS, type AchievementProgress, DAILY, type GoalEvent } from './goals'
+import { ACHIEVEMENTS, activeUrgent, type AchievementProgress, DAILY, type GoalEvent } from './goals'
 import { describeLook, rollLook, type Look } from './look'
 import {
   crowding, EMOTIONS, growth, isAdult, mood, pregnancyProgress, TRICKS, trustLabel, type Emotion,
@@ -510,8 +510,15 @@ export class UI {
     const g = this.s.goals
     const done = g.tasks.filter((t) => t.done).length
     const badge = $('#goals-badge')
-    badge.textContent = `${done}/${g.tasks.length}`
-    badge.className = done === g.tasks.length ? 'badge ok' : 'badge'
+    const urgent = activeUrgent(this.s).length
+    // термінові — червоним лічильником, поки висять; інакше — денні
+    if (urgent) {
+      badge.textContent = `⚠️ ${urgent}`
+      badge.className = 'badge warn'
+    } else {
+      badge.textContent = `${done}/${g.tasks.length}`
+      badge.className = done === g.tasks.length ? 'badge ok' : 'badge'
+    }
     if (this.modal !== 'goals') return
     if (full) return this.render()
     g.tasks.forEach((t, i) => {
@@ -696,6 +703,9 @@ export class UI {
       const got = g.achievements.length, all = Object.keys(ACHIEVEMENTS).length
       body = `
         <h2>🏆 Завдання</h2>
+        ${activeUrgent(s).length ? `<h3>⚠️ Термінове</h3><div class="list">${activeUrgent(s).map((u) => `<div class="row-item task urgent">
+            <span class="ic">⚠️</span><div><b>${u.text}</b></div>
+            <span class="reward">🪙 ${u.reward}</span></div>`).join('')}</div>` : ''}
         <h3>Сьогодні${g.streak ? ` · 🔥 серія ${g.streak} дн.` : ''}</h3>
         <div class="list">${g.tasks.map((t, i) => {
           const def = DAILY[t.id]

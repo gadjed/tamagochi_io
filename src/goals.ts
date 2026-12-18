@@ -118,6 +118,8 @@ export interface Goals {
   daysDone: number
   counters: Partial<Record<GoalEvent, number>>
   achievements: string[]
+  /** термінові завдання, що зараз висять (id) */
+  urgent?: string[]
 }
 
 export function emptyGoals(): Goals {
@@ -176,7 +178,74 @@ function nextBatch(s: Save) {
   g.tasks = ids.map((id) => ({ id, progress: 0, done: false }))
 }
 
+/** термінове: з'являється, коли стан світу погіршився, і зникає, коли його виправили — окремо від денних */
+export interface Urgent {
+  id: string
+  text: string
+  reward: number
+  value: number
+  /** низьке значення — погано (миска, сила) або високе (бруд) */
+  dir: 'low' | 'high'
+  /** з'являється на warn, зникає лише на ok — без миготіння на межі */
+  warn: number
+  ok: number
+}
+
+const isActive = (u: Urgent, was: boolean) =>
+  u.dir === 'low' ? (was ? u.value < u.ok : u.value <= u.warn) : (was ? u.value > u.ok : u.value >= u.warn)
+
+/** усі можливі термінові зараз (без урахування, які вже висять) */
+export function urgentCandidates(s: Save): Urgent[] {
+  const out: Urgent[] = []
+  if (s.cats.length) {
+    out.push({ id: 'cat-water', text: 'Налий воду котикам: миска порожня', reward: 20, value: s.catBowls.water, dir: 'low', warn: 10, ok: 60 })
+    out.push({ id: 'cat-food', text: 'Насип їжу котикам: миска порожня', reward: 20, value: s.catBowls.bowl, dir: 'low', warn: 10, ok: 60 })
+  }
+  for (const p of s.pets) {
+    out.push({ id: `hungry:${p.id}`, text: `${p.name} голодна: нагодуй`, reward: 15, value: p.stats.satiety, dir: 'low', warn: 15, ok: 50 })
+    out.push({ id: `thirsty:${p.id}`, text: `${p.name} хоче пити: налий води`, reward: 15, value: p.stats.hydration, dir: 'low', warn: 15, ok: 50 })
+    out.push({ id: `sad:${p.id}`, text: `${p.name} сумує: розваж її`, reward: 20, value: p.stats.fun, dir: 'low', warn: 20, ok: 50 })
+  }
+  for (const c of s.cages) {
+    if (c.id < 0) continue
+    out.push({ id: `dirty:${c.id}`, text: `Брудна клітка №${c.slot + 1}: прибери`, reward: 20, value: c.dirt, dir: 'high', warn: 75, ok: 40 })
+  }
+  return out
+}
+
+/** термінові, що зараз висять */
+export function activeUrgent(s: Save): Urgent[] {
+  const ids = s.goals.urgent ?? []
+  return urgentCandidates(s).filter((u) => ids.includes(u.id) && isActive(u, true))
+}
+
+/** оновлює висячі термінові: нові — попередження; виправлені — нагорода один раз; зниклі (тваринку продали тощо) — тихо */
+export function checkUrgent(s: Save): GoalNews[] {
+  const g = s.goals
+  const prev = g.urgent ?? []
+  const cands = urgentCandidates(s)
+  const news: GoalNews[] = []
+  const now: string[] = []
+  for (const u of cands) {
+    const was = prev.includes(u.id)
+    if (!isActive(u, was)) continue
+    now.push(u.id)
+    if (!was) news.push({ type: 'urgentNew', text: u.text })
+  }
+  for (const id of prev) {
+    if (now.includes(id)) continue
+    const u = cands.find((c) => c.id === id)
+    if (!u) continue
+    s.coins += u.reward
+    news.push({ type: 'urgentDone', text: u.text, reward: u.reward })
+  }
+  g.urgent = now
+  return news
+}
+
 export type GoalNews =
+  | { type: 'urgentNew'; text: string }
+  | { type: 'urgentDone'; text: string; reward: number }
   | { type: 'task'; text: string; reward: number }
   | { type: 'day'; reward: number; streak: number }
   | { type: 'batch' }
@@ -226,6 +295,8 @@ export function checkAchievements(s: Save): GoalNews[] {
 }
 
 export function describeNews(n: GoalNews) {
+  if (n.type === 'urgentNew') return `⚠️ Термінове: ${n.text}`
+  if (n.type === 'urgentDone') return `✅ Виправлено: ${n.text}! +${n.reward} 🪙`
   if (n.type === 'task') return `✅ ${n.text}! +${n.reward} 🪙`
   if (n.type === 'day') return `🌟 Усі завдання дня! +${n.reward} 🪙${n.streak > 1 ? ` · серія ${n.streak} дн.` : ''}`
   if (n.type === 'batch') return '🎯 Нові завдання!'

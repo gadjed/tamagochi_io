@@ -96,6 +96,11 @@ export function pushOut(r: Rect, x: number, z: number, rad: number) {
 }
 
 /** випадкова вільна точка на поверсі */
+/** з якої висоти (у світових одиницях) хом'як перекидається, падаючи зі стінки */
+export const FLIP_HEIGHT = 1.2
+/** на скільки перед мордою хом'як риє (м) */
+export const DIG_REACH = 0.6
+
 export function randomPoint(pl: Place, lvl: number, m = 0.9) {
   const L = pl.levels[lvl] ?? pl.levels[0]
   let x = 0, z = 0
@@ -129,6 +134,8 @@ export interface BrainHooks {
   meet(a: Brain, b: Brain): Meeting
   /** зустріч скінчилася */
   parted(a: Brain, b: Brain, kind: Meeting): void
+  /** хом'як копає підстилку в (x, z) — шар росте */
+  dig(b: Brain, x: number, z: number, dt: number): void
 }
 
 type Kind =
@@ -141,6 +148,8 @@ type Kind =
   | 'itch' | 'rearLick' | 'stretch' | 'lieSide' | 'roll' | 'somersault' | 'hop'
   /** шиншила сама купається в піску з миски */
   | 'dustbath'
+  /** хом'як розриває підстилку: шар росте */
+  | 'dig'
   | 'held' | 'fall' | 'bath' | 'trick'
   | 'meet' | 'await' | 'follow' | Meeting
 
@@ -380,6 +389,15 @@ export class Brain {
   /** дереться по стінці: до якої висоти і чи зірветься */
   private scaleTo = 1
   private scaleFall = false
+  /** падіння з стінки: швидкість по висоті і ступінь перекидання на спинку (0…1) */
+  fallV = 0
+  fallRoll = 0
+  /** з якої висоти зірвалась зі стінки */
+  fallFrom = 0
+  /** з такої висоти (і вище) падає на спину й перекидається; нижче — приземляється на лапки */
+  get fallFlip() {
+    return this.fallFrom >= FLIP_HEIGHT
+  }
   /** по разу на кілька хвилин — підказка, що хом'як дереться */
   private scaleSaid = 0
 
@@ -450,6 +468,8 @@ export class Brain {
     }
     if (st.trust > 55) opts.push(['approach', tr.curiosity * 0.6 * active])
     opts.push(...this.anticOpts(active))
+    // хом'як копає норку в підстилці — частіше, коли ситий і цікавий
+    if (this.p.species === 'hamster' && this.c.id >= 0) opts.push(['dig', (tr.curiosity * 0.5 + 0.3) * active * (0.4 + vig)])
     // шиншила сама купається в піску, коли хутро тьмяніє
     if (this.uses('sand') && st.fur < 80) opts.push(['dustbath', (80 - st.fur) * 0.6 * active])
     if (this.socialCd <= 0 && this.sociable().length) {
@@ -673,6 +693,11 @@ export class Brain {
       case 'roll': return this.start('roll', { phase: 'do', dur: 1.4 })
       case 'somersault': return this.start('somersault', { phase: 'do', dur: 1.0 })
       case 'hop': return this.start('hop', { phase: 'do', dur: 1.6 })
+      case 'dig': {
+        // копає в будь-якому місці клітки, біля ґрат не обов'язково
+        const pt = randomPoint(this.place, 0, 1.2)
+        return this.start('dig', { ...txz(pt), dur: rand(4, 7) })
+      }
       case 'dustbath': {
         // підходить до миски спереду — самої миски (перешкоди) не торкається
         const S = this.spots.sand
@@ -1102,8 +1127,12 @@ export class Brain {
             const k = a.t / up
             this.y = this.scaleTo * (k - Math.sin(k * Math.PI * 6) * 0.03)
           } else if (this.scaleFall) {
-            // лапки зісковзнули — гепнулась на спинку
-            this.act = { ...a, kind: 'flop', t: 0, dur: rand(1.6, 2.8) }
+            // лапки зісковзнули — полетіла вниз: гравітація з місця, де була
+            this.fallV = 0
+            this.fallRoll = 0
+            this.fallFrom = this.y
+            // з низу — приземляється на лапки і одразу далі; з висоти — гепається на спинку
+            this.act = { ...a, kind: 'flop', t: 0, dur: this.fallFlip ? rand(1.6, 2.8) : 0.6 }
             if (this.scaleSaid <= 0) {
               this.scaleSaid = 240
               this.hooks.say(`🐹 ${this.p.name} хотіла видертися по стінці клітки — і гепнулась на спинку 😅`)
@@ -1116,15 +1145,26 @@ export class Brain {
         }
         break
       case 'flop': {
-        // падає на спину і, дриґаючи лапками, лежить; потім перевертається
-        this.y = Math.max(0, this.y - 9 * dt)
-        if (this.y > 0 && a.fx !== undefined && a.fz !== undefined) {
-          // відлітає трохи від стінки
-          const dx = this.x - a.fx, dz = this.z - a.fz, d = Math.hypot(dx, dz) || 1
-          this.x += (dx / d) * 1.5 * dt
-          this.z += (dz / d) * 1.5 * dt
+        // падіння з стінки: гравітація розганяє, удар об підлогу, легенький відскок; потім перекидається на спинку
+        this.fallV -= 24 * dt
+        this.y += this.fallV * dt
+        if (this.y <= 0) {
+          this.y = 0
+          // м’який удар — лапки гасять швидкість; сильний — відскакує трохи
+          this.fallV = this.fallV < -3 ? -this.fallV * 0.2 : 0
+          if (this.fallV === 0 && this.fallFlip) this.fallRoll = Math.min(1, this.fallRoll + 3 * dt)
         }
-        if (a.t > a.dur) this.act = { ...a, kind: 'rollover', t: 0, dur: 0.5 }
+        if (this.y > 0 && a.fx !== undefined && a.fz !== undefined) {
+          // у повітрі відлітає від стінки і гальмує
+          const dx = this.x - a.fx, dz = this.z - a.fz, d = Math.hypot(dx, dz) || 1
+          const push = Math.max(0, 1.1 - a.t)
+          this.x += (dx / d) * push * dt
+          this.z += (dz / d) * push * dt
+        }
+        if (a.t > a.dur) {
+          if (this.fallFlip) this.act = { ...a, kind: 'rollover', t: 0, dur: 0.5 }
+          else this.decide()
+        }
         break
       }
       case 'rollover':
@@ -1132,6 +1172,14 @@ export class Brain {
         break
       case 'hide':
         if (a.t > a.dur && this.fear < 25) this.decide()
+        break
+      case 'dig':
+        // лапками рве підстилку: шар росте, поки є куди
+        if (a.phase === 'do') {
+          // копає перед мордою, а не під собою: нора не з'являється під тваринкою
+          this.hooks.dig(this, this.x + Math.sin(this.heading) * DIG_REACH, this.z + Math.cos(this.heading) * DIG_REACH, dt)
+          if (a.t > a.dur) this.decide()
+        }
         break
       case 'dustbath':
         // качається в піску: хутро відновлюється

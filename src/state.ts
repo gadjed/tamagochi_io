@@ -1,5 +1,6 @@
 import { ADULT_AGE, INGREDIENTS, SPECIES, type FoodId, type ItemId, type PlaceId, type Placement, type Species } from './config'
 import { APP_VERSION } from './release'
+import type { Heap } from './heaps'
 import { FEEDER_STOCK, makeCat, randomToy, type CatGear, type CatSex, type CatToy } from './cats'
 import type { DecorItem } from './decor'
 import { emptyGoals, type Goals } from './goals'
@@ -76,6 +77,8 @@ export interface Cage {
   place?: Partial<Record<PlaceId, Placement>>
   /** y — на меблях у квартирі (диван, ліжко); без y — на підлозі */
   poops: { x: number; z: number; y?: number }[]
+  /** норки в підстилці, які нарили хом'яки (h < 0) (локальні координати клітки) */
+  heaps?: Heap[]
   dirt: number
   water: number
   hay: number
