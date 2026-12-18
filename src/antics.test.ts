@@ -274,3 +274,29 @@ describe('хатинка: тікають усі, а не лише одна', () 
     }
   })
 })
+
+describe('тваринка, що йде, не застрягає біля стоячої сусідки', () => {
+  it('проходить повз стоячу, не торкаючись її, і стояча не зрушує', () => {
+    const s = newGame('hamster', 'А', seeded(11), undefined, 'f')
+    s.cages[0].size = 1
+    s.cages[0].owned = ['wheel', 'tunnel', 'ball']
+    s.pets.push(makePet(s, 'hamster', 'Б', seeded(21), { sex: 'm', cage: s.cages[0].id }))
+    const view = new CageView(s.cages[0])
+    const hooks = { ate() {}, poop() {}, say() {}, takeFood() {}, parted() {}, dig() {}, meet: () => 'sniff' as Meeting }
+    const brains: Brain[] = []
+    for (const p of s.pets) brains.push(new Brain(p, { view, foods: [], ballPos: null, mates: () => brains.filter((b) => b.p !== p), crowd: () => 0 }, hooks))
+    const [A, B] = brains
+    A.x = -3; A.z = 0; B.x = 0; B.z = 0; B.speed = 0; A.speed = 0
+    A.act = { kind: 'wander', phase: 'go', t: 0, dur: 1e9, tx: 3, tz: 0, lvl: 0 } as Brain['act']
+    let steps = 0, minD = 9
+    for (; steps < 300 && A.x < 2.9; steps++) {
+      A.update(0.05, idle)
+      separatePair(A, B, view)
+      minD = Math.min(minD, Math.hypot(A.x - B.x, A.z - B.z))
+    }
+    expect(A.x).toBeGreaterThanOrEqual(2.9)
+    expect(steps).toBeLessThan(150)
+    expect(minD).toBeGreaterThan(0.6)
+    expect(Math.hypot(B.x, B.z)).toBeLessThan(0.01)
+  })
+})

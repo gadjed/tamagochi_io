@@ -95,6 +95,9 @@ export function pushApart(a: Brain, b: Brain) {
   if (d >= min) return
   const overlap = min - d
   const wa = a.speed > 0.3 ? 1 : 0, wb = b.speed > 0.3 ? 1 : 0
+  // рухається лише одна — її обходить сама (sideStep), тож легке накладання не розштовхуємо:
+  // інакше відштовхування тягне назад уздовж лінії між центрами і тварина застрягає біля сусідки
+  if (wa !== wb && overlap < min * 0.4) return
   // якщо обоє стоять — ділимо порівну; якщо рухається лише один — відсуває його
   const sa = wa + wb === 0 ? 0.5 : wa / (wa + wb)
   const sb = 1 - sa
@@ -1464,6 +1467,9 @@ export class Brain {
     return null
   }
 
+  /** сторона, з якої тварина зараз обходить сусідку (0 — нема) */
+  private dodgeSide: -1 | 0 | 1 = 0
+
   /** точка, куди зайти, щоб обійти тваринку, що стоїть на шляху (на тому ж поверсі); інакше — сама ціль */
   private sideStep(gx: number, gz: number): { x: number; z: number } {
     const dx = gx - this.x, dz = gz - this.z
@@ -1480,11 +1486,12 @@ export class Brain {
       const lateral = ox * uz - oz * ux
       const gap = this.radius + m.radius + 0.2
       if (Math.abs(lateral) > gap) continue
-      // обходимо з того боку, де вже вільніше
-      const s = lateral >= 0 ? -1 : 1
-      const px = -uz * s, pz = ux * s
+      // сторону обходу вибираємо один раз і тримаємо — інакше біля сусідки, що прямо навпроти, тварина крутиться
+      if (this.dodgeSide === 0) this.dodgeSide = lateral >= 0 ? -1 : 1
+      const px = -uz * this.dodgeSide, pz = ux * this.dodgeSide
       return { x: this.x + ux * 1.0 + px * gap, z: this.z + uz * 1.0 + pz * gap }
     }
+    this.dodgeSide = 0
     return { x: gx, z: gz }
   }
 
