@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import './style.css'
 import { digHole, levelHeaps } from './heaps'
-import { Brain, inRect, zoneOf, type Env, type FoodDrop, type HandInfo } from './brain'
+import { Brain, pushApart, inRect, zoneOf, type Env, type FoodDrop, type HandInfo } from './brain'
 import { CatBrain, type CatEvent } from './cat'
 import {
   BUILTINS, CAGE_PRICE, EXPAND_PRICE, FOODS, isBuiltin, ITEMS, MAX_CAGES, placeDef, SLOT_STEP, SPECIES, TIER_PRICE,
@@ -1309,17 +1309,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       for (let j = i + 1; j < list.length; j++) {
         const a = list[i].brain, b = list[j].brain
         if (a.partner === b || a.lvl !== b.lvl) continue
-        const dx = b.x - a.x, dz = b.z - a.z
-        const d = Math.hypot(dx, dz) || 0.001
-        const min = a.radius + b.radius
-        if (d >= min) continue
-        const push = (min - d) / 2
-        a.x -= (dx / d) * push
-        a.z -= (dz / d) * push
-        b.x += (dx / d) * push
-        b.z += (dz / d) * push
-        a.clampIn()
-        b.clampIn()
+        pushApart(a, b)
       }
     }
   }

@@ -81,6 +81,25 @@ export function via(pl: Place, x: number, z: number, tx: number, tz: number) {
 }
 
 /** виштовхує коло з прямокутника */
+/** дві тваринки накладаються: відсуваємо, але нерухому майже не чіпаємо — пересувається той, хто рухається */
+export function pushApart(a: Brain, b: Brain) {
+  const dx = b.x - a.x, dz = b.z - a.z
+  const d = Math.hypot(dx, dz) || 0.001
+  const min = a.radius + b.radius
+  if (d >= min) return
+  const overlap = min - d
+  const wa = a.speed > 0.3 ? 1 : 0, wb = b.speed > 0.3 ? 1 : 0
+  // якщо обоє стоять — ділимо порівну; якщо рухається лише один — відсуває його
+  const sa = wa + wb === 0 ? 0.5 : wa / (wa + wb)
+  const sb = 1 - sa
+  a.x -= (dx / d) * overlap * sa
+  a.z -= (dz / d) * overlap * sa
+  b.x += (dx / d) * overlap * sb
+  b.z += (dz / d) * overlap * sb
+  a.clampIn()
+  b.clampIn()
+}
+
 export function pushOut(r: Rect, x: number, z: number, rad: number) {
   const cx = THREE.MathUtils.clamp(x, r.minX, r.maxX), cz = THREE.MathUtils.clamp(z, r.minZ, r.maxZ)
   const dx = x - cx, dz = z - cz
@@ -1370,6 +1389,10 @@ export class Brain {
       }
       if (this.passTo) { gx = this.passTo.x; gz = this.passTo.z; final = false }
     }
+    // сусідка стоїть на шляху — обходимо збоку, а не проштовхуємось крізь неї
+    const side = this.sideStep(gx, gz)
+    gx = side.x
+    gz = side.z
     const dx = gx - this.x, dz = gz - this.z
     const d = Math.hypot(dx, dz)
     const arrive = ['ball', 'eatHand', 'chase', 'meet', 'follow'].includes(a.kind) ? 0.05 : a.kind === 'eat' ? 0.75 : 0.2
@@ -1416,6 +1439,28 @@ export class Brain {
       if (this.lvl === 0) this.collideBoxes(step, dx / d, dz / d)
     }
     this.clampIn()
+  }
+
+  /** точка, куди зайти, щоб обійти тваринку, що стоїть на шляху (на тому ж поверсі); інакше — сама ціль */
+  private sideStep(gx: number, gz: number): { x: number; z: number } {
+    const dx = gx - this.x, dz = gz - this.z
+    const d = Math.hypot(dx, dz)
+    if (d < 0.01) return { x: gx, z: gz }
+    const ux = dx / d, uz = dz / d
+    for (const m of this.env.mates()) {
+      if (m === this.partner || m.lvl !== this.lvl || m.y > 0 || m.climb) continue
+      const ox = m.x - this.x, oz = m.z - this.z
+      const ahead = ox * ux + oz * uz
+      if (ahead <= 0 || ahead > 1.4) continue
+      const lateral = ox * uz - oz * ux
+      const gap = this.radius + m.radius + 0.2
+      if (Math.abs(lateral) > gap) continue
+      // обходимо з того боку, де вже вільніше
+      const s = lateral >= 0 ? -1 : 1
+      const px = -uz * s, pz = ux * s
+      return { x: this.x + ux * 1.0 + px * gap, z: this.z + uz * 1.0 + pz * gap }
+    }
+    return { x: gx, z: gz }
   }
 
   /** тверді стінки: виштовхують і ведуть уздовж, щоб обійти кут */

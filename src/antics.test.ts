@@ -1,7 +1,7 @@
 // Витівки: тваринки й котики чухаються, витягуються, лежать на боці, перекидаються, стрибають,
 // вилизують зад (з цензурою) і одне одного. Перевіряємо правила, а не точні пози (їх видно лише в грі).
 import { describe, expect, it } from 'vitest'
-import { Brain, DIG_REACH, antics, type FoodDrop, type HandInfo } from './brain'
+import { Brain, DIG_REACH, antics, pushApart, type FoodDrop, type HandInfo } from './brain'
 import { CatBrain } from './cat'
 import { Apartment } from './scene/apartment'
 import { CageView } from './scene/cageView'
@@ -168,7 +168,8 @@ describe('хом’як копає підстилку', () => {
       expect(Math.hypot(x - b.x, z - b.z)).toBeCloseTo(DIG_REACH, 5)
     })
     h.force('dig')
-    for (let i = 0; i < 200; i++) h.update(0.05, idle)
+    // спершу дійти до місця копання, потім риє
+    for (let i = 0; i < 2000 && digs === 0; i++) h.update(0.05, idle)
     expect(digs).toBeGreaterThan(0)
 
     const cs = newGame('chinchilla', 'Ш', seeded(9), undefined, 'f')
@@ -223,5 +224,28 @@ describe('перекидання залежить від висоти', () => {
     expect(low.act.kind).not.toBe('flop')
     expect(high.fallFlip).toBe(true)
     expect(high.fallRoll).toBeGreaterThan(0.9)
+  })
+})
+
+describe('тваринки обходять одна одну', () => {
+  it('стояча тваринка не зрушує з місця — відсувається той, хто рухається', () => {
+    const s = newGame('hamster', 'А', seeded(1), undefined, 'f')
+    s.pets.push(makePet(s, 'hamster', 'Б', seeded(2), { sex: 'm' }))
+    const [a, b] = petBrains(s, new CageView(s.cages[0]))
+    a.x = 0; a.z = 0; a.speed = 0
+    b.x = 0.2; b.z = 0; b.speed = 2
+    pushApart(a, b)
+    expect(a.x).toBe(0)
+    expect(b.x).toBeGreaterThan(0.2)
+  })
+
+  it('тваринка, що йде, обходить сусідку на шляху збоку', () => {
+    const s = newGame('hamster', 'А', seeded(3), undefined, 'f')
+    s.pets.push(makePet(s, 'hamster', 'Б', seeded(4), { sex: 'm' }))
+    const [a, b] = petBrains(s, new CageView(s.cages[0]))
+    a.x = -0.6; a.z = 0
+    b.x = 0; b.z = 0
+    const p = (a as unknown as { sideStep(x: number, z: number): { x: number; z: number } }).sideStep(3, 0)
+    expect(Math.abs(p.z)).toBeGreaterThan(0.3)
   })
 })
