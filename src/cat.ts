@@ -4,12 +4,12 @@ import { inRect, pushOut, randomPoint, type Brain, type Place, type Rect } from 
 import { NavGrid } from './nav'
 import { Apartment, CAT_BOWL, CAT_WATER, edgeOf, type Perch } from './scene/apartment'
 import { DECOR, DISHES, type DecorKind } from './decor'
-import { CAT_TOYS, GEAR_SPOT, isKitten, toyLove } from './cats'
+import { CAT_POOP_SEC, CAT_TOYS, GEAR_SPOT, isKitten, toyLove } from './cats'
 import { clamp } from './sim'
 import type { Cat } from './state'
 
 export type CatKind = 'idle' | 'walk' | 'sit' | 'groom' | 'sleep' | 'eat' | 'drink' | 'watch' | 'play' | 'petted' | 'beg' | 'feather'
-  | 'perch' | 'down' | 'scratch' | 'knock' | 'flee' | 'held' | 'swipe' | 'toy' | 'court'
+  | 'perch' | 'down' | 'scratch' | 'knock' | 'flee' | 'held' | 'swipe' | 'toy' | 'court' | 'poop'
 
 /** пустощі котика — для підказок і звуків */
 export type CatEvent =
@@ -23,6 +23,8 @@ export type CatEvent =
   | { kind: 'toy'; name: string; fav: boolean }
   /** котик і кішечка муркочуть одне до одного 💕 */
   | { kind: 'court'; with: number }
+  /** справив потреби: у лотку чи просто на підлозі */
+  | { kind: 'poop'; inLitter: boolean; x: number; z: number }
   | { kind: 'shooed' }
   /** узяли на руки / відпустили / сам вирвався */
   | { kind: 'held' }
@@ -221,6 +223,8 @@ export class CatBrain {
   private swipeAt = -1
   private swiped = false
   private postAt = -1
+  /** ідентифікатор лотка, до якого котик зараз прямує (або −1 — какає просто неба) */
+  private litterAt = -1
   private toyAt = -1
   private toyCd = 10
   private toyTick = 0
@@ -480,6 +484,24 @@ export class CatBrain {
     }
   }
 
+  /** пора на лоток: є лоток — іде до нього, нема — присадає просто де стоїть */
+  private goPoop() {
+    const box = this.gear('litter')[0]
+    if (box) {
+      // стає з боку, обличчям до лотка
+      const a = Math.atan2(this.z - box.z, this.x - box.x)
+      let best = { x: box.x + Math.cos(a) * 1.5, z: box.z + Math.sin(a) * 1.5 }
+      for (let k = 0; k < 12 && !this.nav.free(best.x, best.z); k++) {
+        const b = a + (k / 12) * Math.PI * 2
+        best = { x: box.x + Math.cos(b) * 1.5, z: box.z + Math.sin(b) * 1.5 }
+      }
+      this.litterAt = box.id
+      return this.start('poop', { tx: best.x, tz: best.z, dur: 2.6 })
+    }
+    this.litterAt = -1
+    return this.start('poop', { dur: 2.6 })
+  }
+
   update(dt: number, h: CatHand) {
     const st = this.cat.stats
     this.t += dt
@@ -498,6 +520,8 @@ export class CatBrain {
     st.hydration = clamp(st.hydration - 0.055 * dt)
     st.fun = clamp(st.fun - 0.04 * dt)
     st.energy = clamp(st.energy + (this.kind === 'sleep' && this.phase === 'do' ? 0.6 : -0.06) * dt)
+    // дорослому котику треба на лоток раз на CAT_POOP_SEC; кошенята ще тримаються
+    if (!this.kitten) st.bowel = clamp((st.bowel ?? 0) + (100 / CAT_POOP_SEC) * dt)
 
     if (this.jump) {
       // стрибок дугою
@@ -559,6 +583,14 @@ export class CatBrain {
       this.start('feather', { tx: h.x, tz: h.z, dur: 2, phase: 'go' })
     }
 
+    // пора на лоток: перебиває все, крім сну, ласки, втечі та вже розпочатої справи
+    // (на руках котика тут уже нема — update() для цього робить ранній return)
+    if (!this.kitten && !this.perch && !this.jump && (st.bowel ?? 0) >= 100 &&
+        this.kind !== 'poop' && this.kind !== 'sleep' &&
+        this.kind !== 'petted' && this.kind !== 'flee') {
+      this.goPoop()
+    }
+
     switch (this.kind) {
       case 'feather': {
         if ((h.tool === 'feather' || h.tool === 'hand') && !h.overCat && h.speed > 0.8) this.dur = this.t + 1.5
@@ -606,6 +638,27 @@ export class CatBrain {
           if (this.t > this.dur || this.env.bowls.water <= 0) this.decide()
         }
         break
+      case 'poop': {
+        if (this.phase !== 'do') break
+        const box = this.home?.decor.find((d) => d.id === this.litterAt && d.lvl === 0)
+        if (box) this.face(box.x, box.z, dt)
+        if (this.t > this.dur) {
+          st.bowel = 0
+          const x = box ? box.x + rand(-0.3, 0.3) : this.x
+          const z = box ? box.z + rand(-0.2, 0.2) : this.z
+          this.env.event?.({ kind: 'poop', inLitter: !!box, x, z })
+          if (box) {
+            // у лоток — а потім вмивається, як справжній котик
+            this.groomVar = 0
+            this.start('groom', { dur: rand(4, 7) })
+          } else {
+            // на підлогу — і швиденько тікає, ніби то не він
+            const q = randomPoint(this.env.place, 0, 3)
+            this.start('walk', { tx: q.x, tz: q.z })
+          }
+        }
+        break
+      }
       case 'beg':
         if (this.phase === 'do') {
           this.face(CAT_BOWL.x, CAT_BOWL.z, dt)
@@ -1014,8 +1067,10 @@ export class CatBrain {
     if (this.kind === 'beg') return this.env.bowls.bowl <= 3 ? '🍽️' : '💧'
     if (this.kind === 'court' && this.phase === 'do') return '💕'
     if (this.kind === 'watch' && this.phase === 'do') return '💭'
+    if (this.kind === 'poop' && this.phase === 'do') return '💩'
     if (st.satiety < 25) return '🍽️'
     if (st.hydration < 25) return '💧'
+    if (!this.kitten && (st.bowel ?? 0) >= 70) return '💩'
     return null
   }
 
@@ -1026,6 +1081,7 @@ export class CatBrain {
     if (this.kind === 'knock' || (this.kind === 'swipe' && !this.swiped && this.t > 0.4) || (this.kind === 'toy' && this.toyTick > 0.5)) return 'paw'
     if (this.kind === 'toy') return this.toyBored ? 'sit' : 'play'
     if (this.kind === 'court') return 'sit'
+    if (this.kind === 'poop') return 'poop'
     if (this.kind === 'scratch' && this.spot === -1) return 'scratch'
     if (this.kind === 'swipe') return 'sit'
     if (this.kind === 'perch' || this.kind === 'down') return 'sit'

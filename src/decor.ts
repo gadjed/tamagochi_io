@@ -13,6 +13,7 @@ export const DECOR: Record<DecorKind, { name: string; icon: string; r: number; f
   book: { name: 'Книжка', icon: '📕', r: 0.7 },
   catbed: { name: 'Лежанка для котика', icon: '🛏️', r: 2.6, floor: true },
   post: { name: 'Дряпалка', icon: '🪵', r: 1.3, floor: true },
+  litter: { name: 'Котячий лоток', icon: '🚽', r: 1.2, floor: true },
   mouse: { name: 'Іграшкова мишка', icon: '🐭', r: 0.5, floor: true },
   yarn: { name: 'Клубок', icon: '🧶', r: 0.5, floor: true },
   bell: { name: 'М\'ячик з дзвіночком', icon: '🔔', r: 0.4, floor: true },

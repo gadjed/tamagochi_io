@@ -89,7 +89,7 @@ export interface Cat {
   seed: number
   /** вік, ігрові секунди (кошеня — до CAT_ADULT) */
   age: number
-  stats: { satiety: number; hydration: number; energy: number; fun: number }
+  stats: { satiety: number; hydration: number; energy: number; fun: number; bowel?: number }
   /** вагітна кішка */
   pregnancy?: { t: number; dur: number; father: number }
   /** відпочинок після пологів, с */

@@ -14,8 +14,9 @@ function withRandom<T>(seed: number, fn: () => T): T {
 
 const noHand = { x: 1e4, z: 1e4, speed: 0, inRoom: false, tool: 'hand' as const, pressed: false, overCat: false }
 
-/** котик живе сам у квартирі з заданими речами; що він робив */
-function live(s: Save, gear: DecorItem[], seconds: number, env: Partial<ConstructorParameters<typeof CatBrain>[1]> = {}) {
+/** котик живе сам у квартирі з заданими речами; що він робив.
+ *  потреба какає заморожена (bowel=0 щотику), щоб RNG інших тестів не зсувався; poop=true — пустити на лоток */
+function live(s: Save, gear: DecorItem[], seconds: number, env: Partial<ConstructorParameters<typeof CatBrain>[1]> = {}, poop = false) {
   const apt = new Apartment()
   apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
   apt.setDecor(gear)
@@ -25,6 +26,7 @@ function live(s: Save, gear: DecorItem[], seconds: number, env: Partial<Construc
   const toyTime = new Map<number, number>()
   for (let i = 0; i < seconds * 20; i++) {
     s.catBowls.bowl = 100; s.catBowls.water = 100
+    if (!poop) s.cats[0].stats.bowel = 0
     cat.update(0.05, noHand)
     apt.tick(0.05)
     kinds.set(cat.kind, (kinds.get(cat.kind) ?? 0) + 0.05)
@@ -122,5 +124,37 @@ describe('котики', () => {
     expect(fav).toBeGreaterThan(0)
     expect(fav).toBeGreaterThan(others * 2)
     expect(r.events.some((e) => e.kind === 'toy' && e.fav)).toBe(true)
+  }))
+
+  it('лоток: дорослий какає в лоток, без лотка — на підлогу, кошеня — тримається', () => withRandom(31, () => {
+    const tired = { satiety: 90, hydration: 90, energy: 90, fun: 90, bowel: 99.5 }
+    // з лотком: йде до нього, какає в лоток і вимивається; за 150 с — лише одна какаля
+    const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    s.cats.push(makeCat(s.nextId++, Math.random, 'm', { stats: tired }))
+    const r = live(s, [{ id: 1, kind: 'litter', x: -11, z: 21, lvl: 0 }], 150, {}, true)
+    const poops = r.events.filter((e) => e.kind === 'poop')
+    expect(poops.length).toBe(1)
+    const p1 = poops[0]
+    expect(p1 && p1.kind === 'poop' && p1.inLitter).toBe(true)
+    // справа зроблена (шкала обнулилась і накопичується знову — інакше какаля повторювалася б)
+    expect(s.cats[0].stats.bowel!).toBeLessThan(70)
+    expect(r.kinds.get('groom') ?? 0).toBeGreaterThan(0)
+    // без лотка — присідає просто на підлогу
+    const s2 = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    s2.cats.push(makeCat(s2.nextId++, Math.random, 'm', { stats: tired }))
+    const r2 = live(s2, [], 150, {}, true)
+    const p2 = r2.events.find((e) => e.kind === 'poop')
+    expect(p2 && p2.kind === 'poop' && !p2.inLitter).toBe(true)
+    // потреба накопичується: ~50 за 120 с (повна — за CAT_POOP_SEC = 240)
+    const s3 = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    s3.cats.push(makeCat(s3.nextId++, Math.random, 'm'))
+    live(s3, [], 120, {}, true)
+    expect(s3.cats[0].stats.bowel!).toBeGreaterThan(40)
+    // кошеня ще не какає зовсім
+    const s4 = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    s4.cats.push(makeCat(s4.nextId++, Math.random, 'm', { age: 0, stats: { satiety: 90, hydration: 90, energy: 90, fun: 90 } }))
+    const r4 = live(s4, [], 600, {}, true)
+    expect(r4.events.some((e) => e.kind === 'poop')).toBe(false)
+    expect(s4.cats[0].stats.bowel ?? 0).toBe(0)
   }))
 })

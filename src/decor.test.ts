@@ -75,6 +75,8 @@ describe('посуд у квартирі', () => {
     })
     for (let i = 0; i < 72000 && swiped.length < 2; i++) {
       s.catBowls.bowl = 100; s.catBowls.water = 100
+      // потреба какає заморожена: щоб лоток не змішував RNG цього тесту
+      s.cats[0].stats.bowel = 0
       cat.update(0.05, { x: 1e4, z: 1e4, speed: 0, inRoom: false, tool: 'hand', pressed: false, overCat: false })
       home.tick(0.05)
     }

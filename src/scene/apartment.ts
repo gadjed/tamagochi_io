@@ -835,6 +835,17 @@ function decorMesh(kind: DecorKind) {
       g.add(pom, at(cyl(mat(0x495057, 1), 0.02, 0.02, 0.8), 0.7, 4.3, 0))
       break
     }
+    case 'litter': {
+      // лоток: піддон із бортами (передній нижчий — щоб заходити), усередині — наповнювач
+      const m = mat(0x4dabf7, 0.4)
+      g.add(at(box(m, 2.2, 0.14, 1.6), 0, 0.07, 0))
+      g.add(at(box(m, 2.2, 0.55, 0.12), 0, 0.27, -0.74))
+      g.add(at(box(m, 2.2, 0.4, 0.12), 0, 0.2, 0.74))
+      g.add(at(box(m, 0.12, 0.55, 1.48), -1.04, 0.27, 0))
+      g.add(at(box(m, 0.12, 0.55, 1.48), 1.04, 0.27, 0))
+      g.add(at(box(mat(0xffe8cc, 1), 1.96, 0.16, 1.36), 0, 0.22, 0))
+      break
+    }
     case 'mouse': {
       const m = mat(0x868e96, 1)
       const body = ball(m, 0.3, 0.9, 0.75, 1.4)

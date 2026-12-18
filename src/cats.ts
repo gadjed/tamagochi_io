@@ -15,6 +15,8 @@ export const CAT_PREGNANCY = 900
 export const CAT_REST = 1500
 /** скільки кошенят у посліді */
 export const CAT_LITTER: [number, number] = [1, 3]
+/** як часто дорослому котику треба справляти потреби, ігрові секунди (кошенята — ще ні) */
+export const CAT_POOP_SEC = 240
 
 const NAMES: Record<CatSex, string[]> = {
   m: ['Мурчик', 'Барсик', 'Рижик', 'Пухнастик', 'Масік', 'Котофей', 'Тигрик', 'Персик', 'Сніжок', 'Вуглик'],
@@ -37,7 +39,7 @@ export function makeCat(id: number, rnd: () => number = Math.random, sex: CatSex
     seed: Math.floor(rnd() * 1e9),
     age: CAT_ADULT,
     fav: randomToy(rnd),
-    stats: { satiety: 70, hydration: 80, energy: 80, fun: 60 },
+    stats: { satiety: 70, hydration: 80, energy: 80, fun: 60, bowel: 0 },
     ...o,
   }
 }
@@ -105,7 +107,7 @@ export function catLife(s: Save, dt: number, rnd: () => number = Math.random) {
 
 // ---- речі для котиків
 
-export type CatGear = 'catbed' | 'post' | CatToy
+export type CatGear = 'catbed' | 'post' | 'litter' | CatToy
 /** іграшки: у кожного котика одна з них — улюблена */
 export type CatToy = 'mouse' | 'yarn' | 'bell' | 'fish'
 export const CAT_TOYS: CatToy[] = ['mouse', 'yarn', 'bell', 'fish']
@@ -117,6 +119,7 @@ export const toyLove = (c: Pick<Cat, 'fav'>, toy: string) => (c.fav === toy ? 6 
 export const CAT_GEAR: Record<CatGear, { name: string; icon: string; price: number; desc: string }> = {
   catbed: { name: 'Лежанка для котика', icon: '🛏️', price: 60, desc: 'Своє м\'яке місце: котики сплять у ній, а не лише на дивані' },
   post: { name: 'Дряпалка', icon: '🪵', price: 90, desc: 'Без неї котики деруть диван, крісло й ліжко' },
+  litter: { name: 'Котячий лоток', icon: '🚽', price: 70, desc: 'Котики справляють потреби саме сюди — і не на підлогу. Повний — збирай совком' },
   mouse: { name: 'Іграшкова мишка', icon: '🐭', price: 25, desc: 'Котик ганяє її лапкою по підлозі — весело' },
   yarn: { name: 'Клубок', icon: '🧶', price: 20, desc: 'Котиться від лапки — котик за ним' },
   bell: { name: 'М\'ячик з дзвіночком', icon: '🔔', price: 30, desc: 'Дзеленчить, коли котиться' },
@@ -127,6 +130,7 @@ export const CAT_GEAR: Record<CatGear, { name: string; icon: string; price: numb
 export const GEAR_SPOT: Record<CatGear, { x: number; z: number }> = {
   catbed: { x: -14, z: 19 },
   post: { x: 18, z: 25 },
+  litter: { x: 38, z: 18 },
   mouse: { x: 10, z: 14 },
   yarn: { x: 48, z: 12 },
   bell: { x: 30, z: 6 },

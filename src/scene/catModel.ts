@@ -335,6 +335,17 @@ export class CatModel {
         h.position.y -= 0.5
         h.rotation.x = 0.7 + Math.sin(st.t * (st.action === 'drink' ? 16 : 9)) * 0.08
         break
+      case 'poop': {
+        // присів: таз опущено, голова дивиться униз, хвіст піднятий угору боком
+        b.rotation.x = -0.5
+        b.position.set(0, -0.48, -0.2)
+        this.legs[2].rotation.x = this.legs[3].rotation.x = 1.5
+        this.legs[0].rotation.x = this.legs[1].rotation.x = 0.7
+        h.rotation.x = 0.6
+        this.tail.rotation.set(-0.8, Math.sin(st.t * 1.4) * 0.25, 0.35)
+        eyesShut = Math.sin(st.t * 2.2) > 0.45
+        break
+      }
       case 'play': {
         // «поклін»: передні лапи вниз, хвіст трубою, лапкою легенько торкається
         b.rotation.x = 0.28

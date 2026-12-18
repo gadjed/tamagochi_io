@@ -635,6 +635,15 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
         sound.play('bonk', 0, v * 0.8)
         once('swipe', `😼 Дзень! ${n} зіштовхнув зі столу: ${e.name.toLowerCase()}. Візьми рукою й постав назад — або тицьни по котику, поки цілиться`)
         break
+      case 'poop': {
+        sound.play('plop', 0, v)
+        const p = { x: e.x, z: e.z, ...(e.inLitter ? { y: 0.3 } : {}) }
+        room.cage.poops.push(p)
+        addPoopMesh(apt, p)
+        if (!e.inLitter) once('poop-floor', `💩 ${n} зробив справи просто на підлогу! Купи лоток 🚽 у магазині — і буде чистота`)
+        save()
+        break
+      }
       case 'scolded':
         sound.catVoice('meow', v, 2)
         ui.toast(`🙀 ${n}, не можна!`)
