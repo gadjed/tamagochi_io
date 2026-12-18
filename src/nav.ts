@@ -35,7 +35,8 @@ export class NavGrid {
         const x = this.cx(ix), z = this.cz(iz)
         let b = x < L.minX + r || x > L.maxX - r || z < L.minZ + r || z > L.maxZ - r
         if (!b) b = this.pl.boxes.some((w) => inRect(w, x, z, r))
-        if (!b) b = this.pl.eq.obstacles.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + r)
+        // предмет на столі чи дивані підлогу під ним не загороджує
+        if (!b) b = this.pl.eq.obstacles.some((o) => !o.lvl && Math.hypot(o.x - x, o.z - z) < o.r + r)
         this.blocked[iz * this.nx + ix] = b ? 1 : 0
       }
     }

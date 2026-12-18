@@ -1,12 +1,14 @@
 import * as THREE from 'three'
-import { SPECIES, type FoodId, type ItemId, type Spots } from './config'
+import { interests, SPECIES, turn, type FoodId, type ItemId, type Spots } from './config'
 import type { Tool } from './scene/hand'
 import type { Obstacle } from './scene/items'
 import { clamp, emotionOf, growth, homesick, isAdult, isSick, MAX_POOPS } from './sim'
 import type { Meeting } from './social'
 import type { Cage, Pet, TrickId } from './state'
+import { NavGrid } from './nav'
 
-export interface FoodDrop { id: FoodId; x: number; z: number; mesh: THREE.Object3D }
+/** їжа: lvl — на якому поверсі (полиця клітки, диван, стіл); без нього — на дні чи підлозі */
+export interface FoodDrop { id: FoodId; x: number; z: number; mesh: THREE.Object3D; lvl?: number }
 
 export interface HandInfo {
   x: number
@@ -29,8 +31,8 @@ export interface Rect { minX: number; maxX: number; minZ: number; maxZ: number }
 /** поверх: прямокутник, по якому можна ходити, на висоті y */
 export interface Level extends Rect { y: number }
 export interface RampEnd { x: number; z: number; lvl: number }
-/** драбинка між поверхами */
-export interface Ramp { lo: RampEnd; hi: RampEnd }
+/** драбинка між поверхами; у квартирі — стрибок на меблі чи лазіння по оббивці (лише для тих, хто вміє) */
+export interface Ramp { lo: RampEnd; hi: RampEnd; kind?: 'jump' | 'climb' }
 /** прохід із зони: точка з цього боку й точка з того */
 export interface Door { x: number; z: number; ox: number; oz: number; to: number }
 /** частина нижнього поверху зі стінами: хатинка, кімната */
@@ -132,6 +134,8 @@ export interface BrainHooks {
 type Kind =
   | 'idle' | 'wander' | 'groom' | 'eat' | 'eatHand' | 'drink' | 'hay' | 'sleep'
   | 'poop' | 'wheel' | 'tunnel' | 'chew' | 'gnaw' | 'ball' | 'beg' | 'approach'
+  /** хом'як дереться по ґратах; зірвався — лежить на спинці; перевертається назад */
+  | 'scale' | 'flop' | 'rollover'
   | 'flee' | 'hide' | 'petted' | 'chase'
   | 'held' | 'fall' | 'bath' | 'trick'
   | 'meet' | 'await' | 'follow' | Meeting
@@ -154,6 +158,23 @@ interface Action {
 }
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a)
+
+/** стрибок на меблі чи з них: тривалість, с, і висота дуги над вищою точкою */
+const JUMP_TIME = 0.5
+const JUMP_ARC = 1.0
+
+/** радіус тваринки для сітки руху: з відступом від стінок і меблів */
+const PET_NAV_RAD = 0.5
+/** точка як ціль дії */
+const txz = (p: { x: number; z: number }) => ({ tx: p.x, tz: p.z })
+
+/** сітка A* на кожне місце (квартира): меблі не змінюються між кадрами */
+const navs = new WeakMap<Place, NavGrid>()
+const navFor = (pl: Place) => {
+  let nav = navs.get(pl)
+  if (!nav) { nav = new NavGrid(pl, PET_NAV_RAD); navs.set(pl, nav) }
+  return nav
+}
 const SOCIAL: Kind[] = ['meet', 'await', 'sniff', 'cuddle', 'spar', 'mate']
 const MEET_DUR: Record<Meeting, number> = { sniff: 1.8, cuddle: 6, spar: 4.5, mate: 4.5 }
 
@@ -178,6 +199,10 @@ export class Brain {
   private climb: { r: Ramp; up: boolean; k: number } | null = null
   /** прохід крізь двері: куди йти після дверей */
   private passTo: { x: number; z: number } | null = null
+  /** маршрут по квартирі (точки обходу меблів), перераховується рідко */
+  private route: { x: number; z: number }[] = []
+  private routeFor = { x: NaN, z: NaN }
+  private routeAge = 0
   private trustPenaltyCd = 0
   private vy = 0
   /** щоб не чіплятися до сусідів щосекунди */
@@ -203,7 +228,8 @@ export class Brain {
     if (this.climb) {
       const { r, up, k } = this.climb
       const a = up ? r.lo : r.hi, b = up ? r.hi : r.lo
-      return THREE.MathUtils.lerp(L[a.lvl].y, L[b.lvl].y, k)
+      const arc = r.kind === 'jump' ? 4 * JUMP_ARC * k * (1 - k) : 0
+      return THREE.MathUtils.lerp(L[a.lvl].y, L[b.lvl].y, k) + arc
     }
     return L[this.lvl]?.y ?? 0
   }
@@ -213,7 +239,16 @@ export class Brain {
   }
 
   private get rect(): Rect {
-    return this.place.levels[this.lvl] ?? this.place.levels[0]
+    return this.levelRect(this.place.levels[this.lvl] ? this.lvl : 0)
+  }
+
+  /** де можна стояти на поверсі. На меблях у квартирі — з відступом від краю на свій радіус:
+   * тіло не налазить на підлокітники й спинку дивана чи крісла і не звисає з краю */
+  private levelRect(lvl: number): Rect {
+    const L = this.place.levels[lvl]
+    if (!this.place.roam || lvl === 0) return L
+    const m = Math.min(this.radius * 0.9, (L.maxX - L.minX) / 2 - 0.05, (L.maxZ - L.minZ) / 2 - 0.05)
+    return { minX: L.minX + m, maxX: L.maxX - m, minZ: L.minZ + m, maxZ: L.maxZ - m }
   }
 
   private get c() {
@@ -226,6 +261,16 @@ export class Brain {
 
   private has(id: ItemId) {
     return this.c.owned.includes(id)
+  }
+
+  /** предмет є і він цікавий цьому виду (свинці колесо — ні) */
+  private uses(id: ItemId) {
+    return this.has(id) && interests(id, this.p.species)
+  }
+
+  /** де спати: лежанка, хатка, гамак — що є і що до вподоби */
+  private beds() {
+    return (['bed', 'hut', 'hammock'] as const).filter((id) => this.uses(id))
   }
 
   get asleep() {
@@ -269,13 +314,22 @@ export class Brain {
 
   private start(kind: Kind, o: Partial<Action> = {}) {
     if (this.act.kind === 'wheel' && this.act.phase === 'do') {
-      this.z = this.spots.wheel.z + 1.4
+      const out = turn(this.spots.wheel, 0, 1.4)
+      this.x = out.x
+      this.z = out.z
     }
     const was = this.act
     this.y = 0
     this.passTo = null
+    this.route = []
     this.act = { kind, phase: 'go', t: 0, tx: this.x, tz: this.z, dur: 2, lvl: this.climb ? undefined : this.lvl, ...o }
     if (o.lvl === undefined && (o.tx !== undefined || kind === 'wander')) this.act.lvl = 0
+    // ціль — у межах свого поверху (предмет біля краю полиці)
+    const TL = this.place.levels[this.act.lvl ?? this.lvl] && this.levelRect(this.act.lvl ?? this.lvl)
+    if (TL && o.tx !== undefined) {
+      this.act.tx = THREE.MathUtils.clamp(this.act.tx, TL.minX, TL.maxX)
+      this.act.tz = THREE.MathUtils.clamp(this.act.tz, TL.minZ, TL.maxZ)
+    }
     // кинули зустріч на півдорозі — партнер теж її кидає
     if (was.partner && was.partner !== this.act.partner && was.partner.act.partner === this) {
       was.partner.decide()
@@ -291,11 +345,44 @@ export class Brain {
     this.start('trick', { phase: 'do', dur: 1.6, show })
   }
 
+  /** куди дертися чи що гризти: місце біля ґрат (спереду чи збоку), вільне від хатинки й мисок */
+  private wallSpot() {
+    if (this.place.roam) return null
+    const L0 = this.place.levels[0]
+    const free = (x: number, z: number) => !this.place.boxes.some((b) => inRect(b, x, z, 0.9)) &&
+      !this.place.eq.obstacles.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + 0.9)
+    for (let i = 0; i < 12; i++) {
+      const side = Math.floor(Math.random() * 3)
+      const x = side === 0 ? rand(L0.minX + 1, L0.maxX - 1) : side === 1 ? L0.minX : L0.maxX
+      const z = side === 0 ? L0.maxZ : rand(L0.minZ + 1, L0.maxZ - 1)
+      if (!free(x, z)) continue
+      const fx = side === 0 ? x : x + (side === 1 ? -5 : 5), fz = side === 0 ? z + 5 : z
+      return { tx: x, tz: z, fx, fz }
+    }
+    return null
+  }
+
+  /** дереться по стінці: до якої висоти і чи зірветься */
+  private scaleTo = 1
+  private scaleFall = false
+  /** по разу на кілька хвилин — підказка, що хом'як дереться */
+  private scaleSaid = 0
+
+  /** чи дістанеться до поверху: у клітці — драбинками куди завгодно;
+   * у квартирі — з підлоги на ті меблі, куди вміє, і з меблів на підлогу, якщо вміє злізти */
+  private canReach(lvl: number) {
+    if (lvl === this.lvl || !this.place.roam) return true
+    return this.connected(this.lvl, lvl)
+  }
+
   private nearestFood() {
     let best: FoodDrop | undefined
     let bd = Infinity
     for (const f of this.env.foods) {
-      const d = Math.hypot(f.x - this.x, f.z - this.z)
+      const fl = f.lvl ?? 0
+      if (!this.canReach(fl)) continue
+      // на своєму поверсі — ближче, ніж здається
+      const d = Math.hypot(f.x - this.x, f.z - this.z) + (fl === this.lvl ? 0 : 6)
       if (d < bd) { bd = d; best = f }
     }
     return best
@@ -330,19 +417,21 @@ export class Brain {
     const food = this.nearestFood()
     if (food && st.satiety < 92) opts.push(['eat', (105 - st.satiety) * (1.5 + tr.gluttony / 50)])
     if (!food && st.satiety < 40) opts.push(['beg', 25 + tr.gluttony])
-    if (this.has('hayrack') && this.c.hay > 5 && st.satiety < 75) opts.push(['hay', (85 - st.satiety) * 2])
+    if (this.uses('hayrack') && this.c.hay > 5 && st.satiety < 75) opts.push(['hay', (85 - st.satiety) * 2])
     if (this.c.water > 2 && st.hydration < 70) opts.push(['drink', (80 - st.hydration) * 3])
     if (st.energy < 55) opts.push(['sleep', (60 - st.energy) * 4])
-    if (this.has('wheel') && !this.taken('wheel')) opts.push(['wheel', tr.playfulness * 1.6 * vig * active])
-    if (this.has('tunnel') && !this.taken('tunnel')) opts.push(['tunnel', (tr.curiosity + tr.playfulness) * 0.55 * vig * active])
+    if (this.uses('wheel') && !this.taken('wheel')) opts.push(['wheel', tr.playfulness * 1.6 * vig * active])
+    if (this.uses('tunnel') && !this.taken('tunnel')) opts.push(['tunnel', (tr.curiosity + tr.playfulness) * 0.55 * vig * active])
     if (this.has('ball')) opts.push(['ball', tr.playfulness * 0.9 * vig * active])
-    if (this.has('chew')) opts.push(['chew', 30 * active])
+    if (this.uses('chew')) opts.push(['chew', 30 * active])
     // хом'як гризе ґрати, коли нудно, тісно чи нема на чому вибігатися
     if (this.p.species === 'hamster') {
       const bored = Math.max(0, 50 - st.fun) * 1.2
       const cramped = this.env.crowd() * 35
-      const noWheel = this.has('wheel') ? 0 : 10
+      const noWheel = this.uses('wheel') ? 0 : 10
       opts.push(['gnaw', (3 + bored + cramped + noWheel) * active * (0.4 + vig)])
+      // і пробує видертися по стінці — непосида чи знуджений частіше
+      opts.push(['scale', (4 + bored * 0.5 + noWheel * 0.5 + tr.playfulness * 0.08) * active * (0.4 + vig)])
     }
     if (st.trust > 55) opts.push(['approach', tr.curiosity * 0.6 * active])
     if (this.socialCd <= 0 && this.sociable().length) {
@@ -351,6 +440,8 @@ export class Brain {
     // малюк тримається мами
     if (this.mom() && growth(this.p) < 0.6) opts.push(['follow', 70 * (1 - growth(this.p))])
 
+    // свинки обожнюють гамак: часто просто лежать під ним
+    if (st.energy >= 10 && this.uses('hammock') && Math.random() < 0.22) return this.lounge()
     let kind: Kind = 'idle'
     if (st.energy < 10) kind = 'sleep'
     else {
@@ -365,6 +456,7 @@ export class Brain {
 
   /** на вигулі: досліджує кімнати, ховається, щоб поспати */
   private decideRoam() {
+    if (this.lvl > 0) return this.decideOnTop()
     const st = this.p.stats, tr = this.p.traits
     const food = this.nearestFood()
     const tired = homesick(this.p, this.roamT)
@@ -377,15 +469,39 @@ export class Brain {
     if (food && st.satiety < 92) opts.push(['eat', 200])
     if (st.energy < 40) opts.push(['sleep', (50 - st.energy) * 4])
     if (this.socialCd <= 0 && this.sociable().length) opts.push(['meet', 25])
+    // стрибуни й хом'як самі вилазять на меблі, до яких дістають
+    const tops = this.reachableTops()
+    if (tops.length && !tired) opts.push(['perch', 15 + tr.curiosity * 0.2])
+    // предмети, які винесли на підлогу квартири
+    const active = tired ? 0.3 : 1
+    if (this.uses('wheel') && !this.taken('wheel')) opts.push(['wheel', tr.playfulness * 0.8 * active])
+    if (this.uses('tunnel') && !this.taken('tunnel')) opts.push(['tunnel', (tr.curiosity + tr.playfulness) * 0.3 * active])
+    if (this.uses('chew') && this.canReach(this.spots.chew.lvl ?? 0)) opts.push(['chew', 15 * active])
+    if (this.uses('hammock') && Math.random() < 0.15) return this.lounge()
     let r = Math.random() * opts.reduce((n, o) => n + o[1], 0)
     let kind = 'idle'
     for (const [k, w] of opts) if ((r -= w) <= 0) { kind = k; break }
+    if (kind === 'perch') {
+      const lvl = tops[Math.floor(Math.random() * tops.length)]
+      const L = this.levelRect(lvl), m = 0.3
+      return this.start('wander', {
+        tx: rand(L.minX + m, Math.max(L.minX + m, L.maxX - m)),
+        tz: rand(L.minZ + m, Math.max(L.minZ + m, L.maxZ - m)),
+        lvl,
+      })
+    }
     const pois = this.place.pois
     if (kind === 'poi' && pois.length) {
       const p = pois[Math.floor(Math.random() * pois.length)]
       return this.start('wander', { tx: p.x + rand(-1, 1), tz: p.z + rand(-1, 1) })
     }
     if (kind === 'sleep') {
+      // лежанка на дивані чи хатка на подушці — якщо туди дістане
+      const beds = this.beds().filter((id) => this.canReach(this.spots[id].lvl ?? 0))
+      if (beds.length && Math.random() < 0.7) {
+        const b = this.spots[beds[Math.floor(Math.random() * beds.length)]]
+        return this.start('sleep', { tx: b.x, tz: b.z, lvl: b.lvl ?? 0 })
+      }
       const hides = pois.filter((p) => p.hide)
       const p = hides[Math.floor(Math.random() * hides.length)]
       if (p) return this.start('sleep', { tx: p.x, tz: p.z })
@@ -404,6 +520,48 @@ export class Brain {
     this.begin(kind as Kind, food)
   }
 
+  /** полежати під гамаком */
+  private lounge() {
+    const h = this.spots.hammock
+    return this.start('idle', { tx: h.x + rand(-0.5, 0.5), tz: h.z + rand(-0.2, 0.2), dur: rand(8, 18), lvl: 0 })
+  }
+
+  /** на меблях (диван, ліжко, стіл): гуляє нагорі; хто вміє — сам злазить, а хто ні — чекає на руки */
+  private decideOnTop() {
+    const st = this.p.stats
+    const L = this.rect
+    const down = this.canGetDown()
+    const food = this.nearestFood()
+    const opts: [string, number][] = [['idle', 30], ['wander', 40], ['groom', 15]]
+    if (st.energy < 40) opts.push(['sleep', (50 - st.energy) * 4])
+    if (down) opts.push(['down', homesick(this.p, this.roamT) ? 60 : 25])
+    if (food && st.satiety < 92) opts.push(['eat', 200])
+    let r = Math.random() * opts.reduce((n, o) => n + o[1], 0)
+    let kind = 'idle'
+    for (const [k, w] of opts) if ((r -= w) <= 0) { kind = k; break }
+    if (kind === 'eat') return this.begin('eat', food)
+    if (kind === 'down') {
+      // останній перехід на підлогу (з підлокітника чи подушки — через сидіння чи ліжко)
+      const ways = this.place.ramps.filter((q) => this.canUse(q) && q.lo.lvl === 0 && this.connected(this.lvl, q.hi.lvl))
+      const w = ways[Math.floor(Math.random() * ways.length)]
+      // злізла — відходить на кілька кроків, а не стовбичить біля меблів
+      const dx = w.lo.x - w.hi.x, dz = w.lo.z - w.hi.z, d = Math.hypot(dx, dz) || 1
+      const ax = w.lo.x + (dx / d) * 3, az = w.lo.z + (dz / d) * 3
+      const away = navFor(this.place).free(ax, az)
+      return this.start('wander', { tx: away ? ax : w.lo.x, tz: away ? az : w.lo.z, lvl: 0 })
+    }
+    const m = 0.6
+    if (kind === 'wander') {
+      return this.start('wander', {
+        tx: rand(L.minX + m, Math.max(L.minX + m, L.maxX - m)),
+        tz: rand(L.minZ + m, Math.max(L.minZ + m, L.maxZ - m)),
+        lvl: this.lvl,
+      })
+    }
+    if (kind === 'sleep') return this.start('sleep', { phase: 'do', dur: 999 })
+    this.begin(kind as Kind)
+  }
+
   /** для сцен розробки: одразу почати дію */
   force(kind: string) {
     this.begin(kind as Kind)
@@ -413,7 +571,8 @@ export class Brain {
     const L0 = this.place.levels[0]
     const S = this.spots
     const front = L0.maxZ - 0.4
-    const top = this.place.levels.length - 1
+    // у квартирі верхні поверхи — це меблі без драбинок: самі туди не вилазять
+    const top = this.place.roam ? 0 : this.place.levels.length - 1
     switch (kind) {
       case 'idle': return this.start('idle', { phase: 'do', dur: rand(1.5, 4.5) })
       case 'groom': return this.start('groom', { phase: 'do', dur: rand(2, 4) })
@@ -423,41 +582,50 @@ export class Brain {
         const pt = randomPoint(this.place, lvl)
         return this.start('wander', { tx: pt.x, tz: pt.z, lvl })
       }
-      case 'eat': return this.start('eat', { drop: food, tx: food!.x, tz: food!.z, dur: 2.4 })
+      case 'eat': return this.start('eat', { drop: food, tx: food!.x, tz: food!.z, dur: 2.4, lvl: food!.lvl ?? 0 })
       case 'beg': return this.start('beg', { tx: rand(-2, 2), tz: front, dur: rand(3, 5) })
-      case 'hay': return this.start('hay', { tx: S.hayrack.x + rand(-0.6, 0.6), tz: S.hayrack.z + 1.35, dur: 4 })
+      case 'hay': {
+        const p = turn(S.hayrack, rand(-0.6, 0.6), 1.35)
+        return this.start('hay', { tx: p.x, tz: p.z, dur: 4, lvl: S.hayrack.lvl ?? 0 })
+      }
       case 'drink': {
         const x = this.has('bottle') ? L0.minX + 0.8 : S.water.x + 1.1
         return this.start('drink', { tx: x, tz: S.water.z + rand(-0.3, 0.3), dur: 3 })
       }
-      case 'sleep':
+      case 'sleep': {
+        // лежанка, хатка, гамак — найулюбленіше місце для сну
+        const beds = this.beds()
+        if (beds.length && Math.random() < (beds.includes('hammock') ? 0.95 : 0.8)) {
+          const b = S[beds[Math.floor(Math.random() * beds.length)]]
+          return this.start('sleep', { tx: b.x + rand(-0.15, 0.15), tz: b.z + rand(-0.1, 0.1), lvl: b.lvl ?? 0 })
+        }
         // шиншили й хом'яки люблять спати високо
         if (top && SPECIES[this.p.species].climber && Math.random() < 0.35) {
           const L = this.place.levels[top]
           return this.start('sleep', { tx: rand(L.minX + 0.6, L.maxX - 0.6), tz: L.minZ + 0.6, lvl: top })
         }
-        return this.has('house')
-          ? this.start('sleep', { tx: S.house.x + rand(-0.2, 0.2), tz: S.house.z - 0.1 })
+        return this.uses('house')
+          ? this.start('sleep', { ...txz(turn(S.house, rand(-0.2, 0.2), -0.1)) })
           : this.start('sleep', { tx: L0.maxX - rand(0.5, 2), tz: L0.minZ + 0.2 })
-      case 'wheel': return this.start('wheel', { tx: S.wheel.x, tz: S.wheel.z + 1.35, dur: rand(6, 14) })
-      case 'tunnel': {
-        const side = this.x < S.tunnel.x ? -1 : 1
-        return this.start('tunnel', { tx: S.tunnel.x + side * 2, tz: S.tunnel.z })
       }
-      case 'chew': return this.start('chew', { tx: S.chew.x, tz: S.chew.z + 1.15, dur: rand(3, 6) })
-      case 'gnaw': {
+      case 'wheel': return this.start('wheel', { ...txz(turn(S.wheel, 0, 1.35)), dur: rand(6, 14) })
+      case 'tunnel': {
+        // до ближчого входу
+        const a = turn(S.tunnel, -2, 0), b = turn(S.tunnel, 2, 0)
+        const near = Math.hypot(a.x - this.x, a.z - this.z) < Math.hypot(b.x - this.x, b.z - this.z) ? a : b
+        return this.start('tunnel', { ...txz(near) })
+      }
+      case 'chew': return this.start('chew', { ...txz(turn(S.chew, 0, 1.15)), dur: rand(3, 6), lvl: S.chew.lvl ?? 0 })
+      case 'gnaw':
+      case 'scale': {
         // до ґрат: спереду чи збоку, обличчям назовні; місце не загороджене хатинкою чи мисками
-        const free = (x: number, z: number) => !this.place.boxes.some((b) => inRect(b, x, z, 0.9)) &&
-          !this.place.eq.obstacles.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + 0.9)
-        for (let i = 0; i < 12; i++) {
-          const side = Math.floor(Math.random() * 3)
-          const x = side === 0 ? rand(L0.minX + 1, L0.maxX - 1) : side === 1 ? L0.minX : L0.maxX
-          const z = side === 0 ? L0.maxZ : rand(L0.minZ + 1, L0.maxZ - 1)
-          if (!free(x, z)) continue
-          const fx = side === 0 ? x : x + (side === 1 ? -5 : 5), fz = side === 0 ? z + 5 : z
-          return this.start('gnaw', { tx: x, tz: z, fx, fz, dur: rand(3, 6) })
-        }
-        return this.begin('idle')
+        const w = this.wallSpot()
+        if (!w) return this.begin('idle')
+        if (kind === 'gnaw') return this.start('gnaw', { ...w, dur: rand(3, 6) })
+        // скільки видереться і чи зірветься — вирішується одразу
+        this.scaleTo = rand(0.8, 2.0)
+        this.scaleFall = Math.random() < 0.4
+        return this.start('scale', { ...w, dur: this.scaleTo / 0.9 })
       }
       case 'ball': return this.start('ball', { dur: rand(5, 9) })
       case 'approach': return this.start('approach', { tx: rand(-2, 2), tz: front, dur: rand(2, 4) })
@@ -480,8 +648,12 @@ export class Brain {
       this.trustPenaltyCd = 8
       this.hooks.say(`${this.p.name}: переляк! Рухай рукою повільніше.`)
     }
-    if (this.has('house')) return this.start('flee', { tx: this.spots.house.x, tz: this.spots.house.z - 0.1 })
-    const hides = this.place.pois.filter((p) => p.hide)
+    // на меблях у квартирі тікати нікуди, крім краю поверхні
+    const onTop = this.place.roam && this.lvl > 0
+    // під гамак — найрідніше місце, щоб перечекати переляк
+    if (!onTop && this.uses('hammock')) return this.start('flee', { tx: this.spots.hammock.x, tz: this.spots.hammock.z, lvl: 0 })
+    if (!onTop && this.uses('house') && !this.place.roam) return this.start('flee', { ...txz(turn(this.spots.house, 0, -0.1)) })
+    const hides = onTop ? [] : this.place.pois.filter((p) => p.hide)
     if (hides.length) {
       const p = hides.reduce((a, b) => (Math.hypot(a.x - this.x, a.z - this.z) < Math.hypot(b.x - this.x, b.z - this.z) ? a : b))
       return this.start('flee', { tx: p.x, tz: p.z })
@@ -492,6 +664,36 @@ export class Brain {
       tz: h.z > this.z ? r.minZ + 0.3 : r.maxZ - 0.3,
       lvl: this.lvl,
     })
+  }
+
+  /**
+   * котик пристає погратися: несмілива тваринка може злякатися й тікати від нього —
+   * у схованку, що не ближче до котика, або просто геть від нього. true — злякалась
+   */
+  catScare(cx: number, cz: number, rnd: () => number = Math.random) {
+    const k = this.act.kind
+    if (['held', 'fall', 'flee', 'hide', 'sleep'].includes(k) || this.climb) return false
+    const tr = this.p.traits, st = this.p.stats
+    // смілива й грайлива — радіє котику; боязка — лякається
+    const chance = 0.45 * (1.2 - tr.bravery / 100) * (1.15 - tr.playfulness / 200) * (1.1 - st.trust / 200)
+    if (rnd() >= chance) return false
+    this.fear = 90
+    const dCat = (x: number, z: number) => Math.hypot(x - cx, z - cz)
+    const onTop = this.place.roam && this.lvl > 0
+    const hides = onTop ? [] : this.place.pois.filter((p) => p.hide && dCat(p.x, p.z) > Math.hypot(p.x - this.x, p.z - this.z) + 2)
+    if (hides.length) {
+      const p = hides.reduce((a, b) => (Math.hypot(a.x - this.x, a.z - this.z) < Math.hypot(b.x - this.x, b.z - this.z) ? a : b))
+      this.start('flee', { tx: p.x, tz: p.z })
+      return true
+    }
+    const d = dCat(this.x, this.z) || 1
+    const r = this.rect
+    this.start('flee', {
+      tx: THREE.MathUtils.clamp(this.x + ((this.x - cx) / d) * 8, r.minX + 0.3, r.maxX - 0.3),
+      tz: THREE.MathUtils.clamp(this.z + ((this.z - cz) / d) * 8, r.minZ + 0.3, r.maxZ - 0.3),
+      lvl: this.lvl,
+    })
+    return true
   }
 
   private updateFear(dt: number, h: HandInfo) {
@@ -508,6 +710,7 @@ export class Brain {
     this.fear = clamp(this.fear + (gain - 16) * dt)
     this.trustPenaltyCd -= dt
     this.gnawSaid -= dt
+    this.scaleSaid -= dt
   }
 
   /** точка поруч із партнером, ніс до носа */
@@ -541,14 +744,19 @@ export class Brain {
       k === 'held' || k === 'fall' || k === 'bath' || k === 'trick' || k === 'mate' || k === 'spar'
 
     if (h.grab && h.tool === 'carry' && !['held', 'fall', 'flee', 'hide'].includes(k)) {
-      if ((st.trust >= 60 || h.easyGrab) && !isSick(p)) {
+      // без довіри перша спроба — втеча; далі тваринка звикає і дається на руки
+      const tries = p.grabTries ?? 0
+      if ((st.trust >= 60 || h.easyGrab || tries >= 1) && !isSick(p)) {
         this.start('held', { phase: 'do' })
         this.fear = 0
         return
       }
       if (isSick(p)) this.hooks.say(`${p.name} хворіє, краще не чіпати`)
       else {
-        this.hooks.say(`${p.name} ще не дається на руки. Потрібна довіра від 60`)
+        p.grabTries = tries + 1
+        this.hooks.say(tries === 0
+          ? `${p.name} злякалась і втекла. Спробуй ще раз, вона звикатиме до рук`
+          : `${p.name} ще не дається на руки. Погладь її, щоб довіра росла`)
         this.fear = 75
       }
     }
@@ -562,7 +770,7 @@ export class Brain {
     if (this.fear > 60 && !['flee', 'hide', 'held', 'fall'].includes(k)) {
       this.flee(h)
     } else if (!busy && st.bowel >= 100 && k !== 'sleep' && k !== 'petted' && k !== 'cuddle') {
-      if (this.has('litter') && this.lvl === 0 && !this.climb && Math.random() < 0.8) {
+      if (this.uses('litter') && this.lvl === 0 && !this.climb && Math.random() < 0.8) {
         const S = this.spots
         this.start('poop', { tx: S.litter.x + rand(-0.4, 0.5), tz: S.litter.z + rand(-0.1, 0.5), dur: 1.8 })
       } else {
@@ -580,7 +788,7 @@ export class Brain {
         this.start('eatHand', { dur: 2 })
       } else if (hunting && k !== 'chase' && k !== 'wheel') {
         this.start('chase', { dur: 1.5 })
-      } else if ((k === 'idle' || k === 'wander' || k === 'beg' || k === 'follow') && st.satiety < 85 && this.env.foods.length) {
+      } else if ((k === 'idle' || k === 'wander' || k === 'beg' || k === 'follow') && st.satiety < 85 && this.nearestFood()) {
         this.begin('eat', this.nearestFood())
       }
     }
@@ -769,7 +977,7 @@ export class Brain {
           this.x = this.spots.wheel.x
           this.z = this.spots.wheel.z
           this.y = 0.22
-          this.heading = Math.PI / 2
+          this.heading = Math.PI / 2 + ((this.spots.wheel.rot ?? 0) * Math.PI) / 2
           if (this.env.view.eq.wheelRotor) this.env.view.eq.wheelRotor.rotation.z -= 5 * dt
           st.fun = clamp(st.fun + 4.5 * dt)
           st.energy = clamp(st.energy - 1.2 * dt)
@@ -780,8 +988,10 @@ export class Brain {
         if (a.phase === 'do') {
           if (a.dur !== -1) {
             // дійшли до входу — тепер біжимо наскрізь
-            const out = this.x < this.spots.tunnel.x ? 2.3 : -2.3
-            this.act = { ...a, phase: 'go', t: 0, dur: -1, tx: this.spots.tunnel.x + out }
+            // до дальнього кінця
+            const T = this.spots.tunnel, e1 = turn(T, -2.3, 0), e2 = turn(T, 2.3, 0)
+            const far = Math.hypot(e1.x - this.x, e1.z - this.z) > Math.hypot(e2.x - this.x, e2.z - this.z) ? e1 : e2
+            this.act = { ...a, phase: 'go', t: 0, dur: -1, tx: far.x, tz: far.z }
           } else {
             st.fun = clamp(st.fun + 16)
             this.decide()
@@ -816,6 +1026,46 @@ export class Brain {
           }
           if (a.t > a.dur) this.decide()
         }
+        break
+      case 'scale':
+        if (a.phase === 'do') {
+          if (Math.hypot(a.tx - this.x, a.tz - this.z) > 1) { this.decide(); break }
+          this.face(a.fx ?? this.x, a.fz ?? this.z, dt)
+          st.fun = clamp(st.fun + 1.2 * dt)
+          st.energy = clamp(st.energy - 0.8 * dt)
+          const up = a.dur
+          if (a.t < up) {
+            // лізе вгору ривками: лапка — підтягнулась — лапка
+            const k = a.t / up
+            this.y = this.scaleTo * (k - Math.sin(k * Math.PI * 6) * 0.03)
+          } else if (this.scaleFall) {
+            // лапки зісковзнули — гепнулась на спинку
+            this.act = { ...a, kind: 'flop', t: 0, dur: rand(1.6, 2.8) }
+            if (this.scaleSaid <= 0) {
+              this.scaleSaid = 240
+              this.hooks.say(`🐹 ${this.p.name} хотіла видертися по стінці клітки — і гепнулась на спинку 😅`)
+            }
+          } else {
+            // передумала: обережно спускається
+            this.y = Math.max(0, this.scaleTo * (1 - (a.t - up) / 0.9))
+            if (this.y <= 0) this.decide()
+          }
+        }
+        break
+      case 'flop': {
+        // падає на спину і, дриґаючи лапками, лежить; потім перевертається
+        this.y = Math.max(0, this.y - 9 * dt)
+        if (this.y > 0 && a.fx !== undefined && a.fz !== undefined) {
+          // відлітає трохи від стінки
+          const dx = this.x - a.fx, dz = this.z - a.fz, d = Math.hypot(dx, dz) || 1
+          this.x += (dx / d) * 1.5 * dt
+          this.z += (dz / d) * 1.5 * dt
+        }
+        if (a.t > a.dur) this.act = { ...a, kind: 'rollover', t: 0, dur: 0.5 }
+        break
+      }
+      case 'rollover':
+        if (a.t > a.dur) this.decide()
         break
       case 'hide':
         if (a.t > a.dur && this.fear < 25) this.decide()
@@ -859,6 +1109,77 @@ export class Brain {
     this.lvl = 0
     this.act = { kind: 'fall', phase: 'do', t: 0, tx: x, tz: z, dur: 1 }
     this.vy = 0
+    this.route = []
+  }
+
+  /** чи вміє цей вид так перебратися: драбинки клітки — всі; стрибок чи оббивка в квартирі — за видом */
+  private canUse(r: Ramp) {
+    return !r.kind || r.kind === SPECIES[this.p.species].perch
+  }
+
+  /** скільки переходів (драбинок, стрибків, підйомів по оббивці) від кожного поверху до tl; недосяжні — Infinity */
+  private hopsTo(tl: number) {
+    const n = this.place.levels.length
+    const d = new Array<number>(n).fill(Infinity)
+    d[tl] = 0
+    const queue = [tl]
+    const ramps = this.place.ramps.filter((r) => this.canUse(r))
+    while (queue.length) {
+      const v = queue.shift()!
+      for (const r of ramps) {
+        const other = r.lo.lvl === v ? r.hi.lvl : r.hi.lvl === v ? r.lo.lvl : -1
+        if (other >= 0 && d[other] === Infinity) { d[other] = d[v] + 1; queue.push(other) }
+      }
+    }
+    return d
+  }
+
+  /** наступний перехід із поточного поверху в бік цільового (найкоротшим шляхом, із ближчих — найближчий) */
+  private rampToward(tl: number): { r: Ramp; up: boolean } | undefined {
+    const d = this.hopsTo(tl)
+    if (d[this.lvl] === Infinity) return undefined
+    let best: { r: Ramp; up: boolean; dist: number } | undefined
+    for (const r of this.place.ramps) {
+      if (!this.canUse(r)) continue
+      for (const up of [true, false]) {
+        const from = up ? r.lo : r.hi, to = up ? r.hi : r.lo
+        if (from.lvl !== this.lvl || d[to.lvl] !== d[this.lvl] - 1) continue
+        const dist = Math.hypot(from.x - this.x, from.z - this.z)
+        if (!best || dist < best.dist) best = { r, up, dist }
+      }
+    }
+    return best
+  }
+
+  /** чи дістанеться з поверху a на поверх b */
+  private connected(a: number, b: number) {
+    return a === b || this.hopsTo(b)[a] !== Infinity
+  }
+
+  /** на які меблі може сама потрапити з підлоги */
+  private reachableTops() {
+    const d = this.hopsTo(0)
+    return d.map((_, i) => i).filter((i) => i > 0 && d[i] !== Infinity)
+  }
+
+  /** чи може сама злізти з меблів, на яких сидить */
+  private canGetDown() {
+    return this.connected(this.lvl, 0)
+  }
+
+  /** наступна точка маршруту по квартирі (A*): обходить меблі й стіни, а не впирається в них */
+  private routeStep(dt: number, gx: number, gz: number) {
+    this.routeAge += dt
+    const moved = Math.hypot(this.routeFor.x - gx, this.routeFor.z - gz) > 0.5
+    if (moved || this.routeAge > 3 || !this.route.length) {
+      this.route = navFor(this.place).path(this.x, this.z, gx, gz)
+      this.routeFor = { x: gx, z: gz }
+      this.routeAge = 0
+    }
+    while (this.route.length > 1 && Math.hypot(this.route[0].x - this.x, this.route[0].z - this.z) < 0.4) this.route.shift()
+    const wp = this.route[0]
+    if (!wp) return null
+    return { x: wp.x, z: wp.z, last: this.route.length === 1 }
   }
 
   private move(dt: number, pace: number) {
@@ -872,9 +1193,9 @@ export class Brain {
     let final = true
     if (this.lvl !== tl) {
       // спершу до драбинки
-      const up = this.lvl < tl
-      const r = pl.ramps.find((r) => (up ? r.lo.lvl : r.hi.lvl) === this.lvl)
-      if (!r) { a.lvl = this.lvl; return }
+      const way = this.rampToward(tl)
+      if (!way) { a.lvl = this.lvl; return }
+      const { r, up } = way
       const end = up ? r.lo : r.hi
       if (Math.hypot(end.x - this.x, end.z - this.z) < 0.25) {
         this.climb = { r, up, k: 0 }
@@ -884,7 +1205,13 @@ export class Brain {
       gz = end.z
       final = false
     }
-    if (this.lvl === 0 && pl.zones.length) {
+    // крізь тунель біжимо напряму: його стінки — перешкода лише для маршруту довкола
+    const through = this.act.kind === 'tunnel' && this.act.dur === -1
+    if (this.lvl === 0 && pl.roam && !through) {
+      // квартира: ідемо по маршруту сітки — меблі, стіни й двері обходяться самі
+      const w = this.routeStep(dt, gx, gz)
+      if (w) { gx = w.x; gz = w.z; if (!w.last) final = false }
+    } else if (this.lvl === 0 && pl.zones.length) {
       // двері хатинки чи кімнати
       if (this.passTo) {
         if (Math.hypot(this.passTo.x - this.x, this.passTo.z - this.z) < 0.3) this.passTo = null
@@ -917,8 +1244,10 @@ export class Brain {
     this.speed = pace
 
     const inProp = a.kind === 'wheel' || a.kind === 'tunnel'
-    if (!inProp && this.lvl === 0) {
+    if (!inProp) {
       for (const o of pl.eq.obstacles) {
+        // перешкода діє лише на своєму поверсі: гризак на полиці внизу не заважає
+        if ((o.lvl ?? 0) !== this.lvl) continue
         const ox = this.x - o.x, oz = this.z - o.z
         const od = Math.hypot(ox, oz), min = o.r + 0.35
         if (od < min && od > 0.001) {
@@ -930,7 +1259,7 @@ export class Brain {
           this.z += (ox / od) * step * 0.7 * sign
         }
       }
-      this.collideBoxes(step, dx / d, dz / d)
+      if (this.lvl === 0) this.collideBoxes(step, dx / d, dz / d)
     }
     this.clampIn()
   }
@@ -961,12 +1290,14 @@ export class Brain {
     const horiz = Math.hypot(b.x - a.x, b.z - a.z)
     const rise = L[b.lvl].y - L[a.lvl].y
     const len = Math.hypot(horiz, rise) || 1
-    c.k = Math.min(1, c.k + (pace * 0.55 * dt) / len)
+    const jump = c.r.kind === 'jump'
+    // стрибок — швидкий, дугою (див. base); лізти — повільно, тіло вздовж стінки
+    c.k = Math.min(1, c.k + (jump ? dt / JUMP_TIME : (pace * 0.55 * dt) / len))
     this.x = THREE.MathUtils.lerp(a.x, b.x, c.k)
     this.z = THREE.MathUtils.lerp(a.z, b.z, c.k)
     this.face(b.x, b.z, dt * 3)
-    this.pitch = Math.atan2(rise, horiz)
-    this.speed = pace * 0.55
+    this.pitch = Math.atan2(rise, horiz) * (jump ? 0.4 : 1)
+    this.speed = jump ? pace : pace * 0.55
     if (c.k >= 1) {
       this.lvl = b.lvl
       this.climb = null

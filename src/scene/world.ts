@@ -5,6 +5,11 @@ import { Apartment, FLOOR_Y } from './apartment'
 /** підлога кімнати: столи стоять на ній, клітки — на столах (дно клітки y = 0) */
 export { FLOOR_Y }
 
+/** швидкість повороту клавішами Q / E, рад/с (≈ 90°/с) */
+const TURN_SPEED = Math.PI / 2
+/** Z / X — нахил камери: радіан за секунду */
+const TILT_SPEED = 0.9
+
 export class World {
   renderer: THREE.WebGLRenderer
   scene = new THREE.Scene()
@@ -78,6 +83,12 @@ export class World {
     if (k.has('KeyS') || k.has('ArrowDown')) dz += 1
     const t = this.controls.target
     const ease = 1 - Math.exp(-5 * dt)
+    // Q / E — повернути погляд ліворуч / праворуч (довкола цілі)
+    const turn = (k.has('KeyQ') ? 1 : 0) - (k.has('KeyE') ? 1 : 0)
+    if (turn) this.orbit(turn * TURN_SPEED * dt)
+    // Z / X — нахилити камеру: подивитися згори чи збоку
+    const tilt = (k.has('KeyX') ? 1 : 0) - (k.has('KeyZ') ? 1 : 0)
+    if (tilt) this.tilt(tilt * TILT_SPEED * dt)
     if (dx || dz) {
       this.fly = null
       // рух відносно камери, але лише в площині підлоги
@@ -96,6 +107,24 @@ export class World {
     const want = this.crouch ? FLOOR_Y + 1.5 : 0.8
     this.shift(0, 0, (want - t.y) * (1 - Math.exp(-6 * dt)))
     return !!(dx || dz)
+  }
+
+  /** обертає камеру довкола цілі по горизонталі; висота й відстань лишаються */
+  private orbit(angle: number) {
+    const t = this.controls.target
+    const off = new THREE.Vector3().subVectors(this.camera.position, t)
+    off.applyAxisAngle(new THREE.Vector3(0, 1, 0), angle)
+    this.camera.position.copy(t).add(off)
+    this.followSun()
+  }
+
+  /** нахиляє камеру: менший кут — більше згори, більший — більше збоку; відстань лишається */
+  private tilt(angle: number) {
+    const t = this.controls.target
+    const sph = new THREE.Spherical().setFromVector3(new THREE.Vector3().subVectors(this.camera.position, t))
+    sph.phi = THREE.MathUtils.clamp(sph.phi + angle, this.controls.minPolarAngle, this.controls.maxPolarAngle)
+    this.camera.position.copy(t).add(new THREE.Vector3().setFromSpherical(sph))
+    this.followSun()
   }
 
   private shift(dx: number, dz: number, dy: number) {

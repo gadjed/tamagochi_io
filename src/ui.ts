@@ -3,7 +3,7 @@ import {
   RECIPES, SPECIES, TABLE_STYLES, TIER_PRICE, type FoodId, type ItemId, type Species,
 } from './config'
 import type { Tool } from './scene/hand'
-import { ACHIEVEMENTS, DAILY, type GoalEvent } from './goals'
+import { ACHIEVEMENTS, type AchievementProgress, DAILY, type GoalEvent } from './goals'
 import { describeLook, rollLook, type Look } from './look'
 import {
   crowding, EMOTIONS, growth, isAdult, mood, pregnancyProgress, TRICKS, trustLabel, type Emotion,
@@ -11,15 +11,16 @@ import {
 import { getRel, mateBlocker, relKey, relLabel } from './social'
 import { cageBlocker, cageById, canPay, pay, petById, type Pet, type Save, type Sex, type TrickId } from './state'
 import { sound } from './sound'
+import { CAT_GEAR, CAT_MAX, CAT_PRICE, isKitten, type CatGear, type CatSex } from './cats'
 
 const TOOLS: { id: Tool; icon: string; name: string; hint: string }[] = [
-  { id: 'hand', icon: '✋', name: 'Рука', hint: 'Затисни і повільно водь по тваринці, щоб погладити. Клік — вибрати тваринку' },
+  { id: 'hand', icon: '✋', name: 'Рука', hint: 'Затисни і повільно водь по тваринці чи котику, щоб погладити. Швидко махай рукою — котик погратися. Клік — вибрати тваринку. Затисни на предметі (миска, м\'ячик, будиночок, тарілка чи чашка в квартирі…) — переставиш, R — повернути' },
   { id: 'food', icon: '🥕', name: 'Їжа', hint: 'Клік — покласти їжу. Затримай біля тваринки — погодувати з руки (треба довіра)' },
-  { id: 'scoop', icon: '🧹', name: 'Совок', hint: 'Клік по какульці — прибрати. Затисни і водь — почистити підстилку' },
+  { id: 'scoop', icon: '🧹', name: 'Совок', hint: 'Клік по какульці чи залишках їжі — у совок (вміщає 10). Повний совок висип у смітник 🗑️ у кутку вітальні, подвійний клік деінде — висипле на підлогу. Затисни і водь — почистити підстилку. Клік по котику — ругати, водь поруч — прогнати' },
   { id: 'water', icon: '💧', name: 'Глечик', hint: 'Затисни над поїлкою, щоб налити води' },
   { id: 'feather', icon: '🪶', name: "Пір'їнка", hint: "Води пір'їнкою над підлогою — тваринки полюватимуть" },
   { id: 'medicine', icon: '💊', name: 'Ліки', hint: 'Клік по хворій тваринці. Одна доза — 15 монет' },
-  { id: 'carry', icon: '🫳', name: 'На руки', hint: 'Затисни на тваринці, щоб підняти (довіра від 60). Відпусти над іншою кліткою — переселиш, над підлогою — випустиш на вигул' },
+  { id: 'carry', icon: '🫳', name: 'На руки', hint: 'Затисни на тваринці чи котику, щоб підняти (довіра від 60; без довіри перший раз втече, далі дасться). Відпусти над іншою кліткою — переселиш, над підлогою — випустиш на вигул. Затисни на предметі (будиночок, колесо, миска, м\'ячик…) — переставиш: на полицю, в іншу клітку чи на підлогу. R — повернути' },
   { id: 'bath', icon: '🛁', name: 'Купання', hint: '' },
   { id: 'trick', icon: '🎓', name: 'Трюки', hint: 'Вибери команду для вибраної тваринки. За вдалий трюк — ласощі та монети (довіра від 40)' },
 ]
@@ -53,6 +54,16 @@ const BATH_HINT = {
   sand: 'Затисни і три тваринку — піщана ванна (водою їх мити не можна)',
   water: 'Затисни і три тваринку — тепла водяна ванна',
   brush: 'Затисни і розчісуй кролика щіткою (кроликів не купають)',
+}
+
+/** прогрес досягнення: «34/100» або «2:30 / 10:00» для часових */
+const achieveProgressText = (p: AchievementProgress) => {
+  if (!p.timed) return `${Math.min(Math.floor(p.value), p.target)}/${p.target}`
+  const clock = (sec: number) => {
+    const t = Math.floor(sec)
+    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`
+  }
+  return `${clock(Math.min(p.value, p.target))} / ${clock(p.target)}`
 }
 
 /** кольорові кружечки окрасу */
@@ -133,6 +144,13 @@ export interface UIHooks {
   addTiers(cageId: number): void
   movePet(petId: number, cageId: number): void
   goHome(petId: number): void
+  rename(petId: number, name: string): void
+  /** знайти місце новому предмету в клітці; рядок — чому не вийшло */
+  placeNew(cageId: number, id: ItemId): string | null
+  /** новий котик у квартирі */
+  buyCat(sex: CatSex): void
+  /** поставити котячу річ на підлогу; рядок — чому не вийшло */
+  buyGear(id: CatGear): string | null
 }
 
 type Modal = 'shop' | 'kitchen' | 'traits' | 'goals' | 'adopt' | 'settings'
@@ -178,7 +196,7 @@ export class UI {
         <button data-modal="traits">📖 Характер</button>
         <button data-mute>${sound.muted ? '🔇 Без звуку' : '🔊 Звук'}</button>
         <button data-modal="settings">⚙️ Налаштування</button>
-        <small class="keys">WASD — ходити · C — присісти<br>ПКМ — обертати · коліщатко — зум</small>
+        <small class="keys">WASD — ходити · C — присісти<br>Q / E — повернути погляд<br>Z / X — нахилити (згори / збоку)<br>R — повернути предмет у руці<br>ПКМ — обертати · коліщатко — зум</small>
       </div>
       <div class="bottom">
         <div id="hint"></div>
@@ -186,7 +204,7 @@ export class UI {
         <div id="tricks" class="row"></div>
         <div class="row tools">
           ${TOOLS.map((t, i) => `
-            <button data-tool="${t.id}"><span>${t.icon}</span><small>${i + 1} · ${t.name}</small></button>`).join('')}
+            <button data-tool="${t.id}"><span>${t.icon}</span><small>${i + 1} · ${t.name}</small>${t.id === 'scoop' ? '<b class="load" id="scoop-load"></b>' : ''}</button>`).join('')}
         </div>
       </div>
       <div id="toasts"></div>`
@@ -224,6 +242,9 @@ export class UI {
       const out = el.nextElementSibling
       if (out) out.textContent = String(v)
     }
+    dlg.onkeydown = (e) => {
+      if (e.key === 'Enter' && (e.target as HTMLElement).id === 'rename-pet') this.rename()
+    }
     dlg.onchange = (e) => {
       if ((e.target as HTMLInputElement).type === 'range') this.h.change()
     }
@@ -235,6 +256,8 @@ export class UI {
       if (d.close !== undefined) return this.close()
       if (d.buyItem) this.buyItem(d.buyItem as ItemId)
       if (d.buyFood) this.buyFood(d.buyFood as FoodId)
+      if (d.buyCat) this.buyCat(d.buyCat as CatSex)
+      if (d.buyGear) this.buyGear(d.buyGear as CatGear)
       if (d.pot) { this.pot.push(d.pot as FoodId); this.render() }
       if (d.unpot !== undefined) { this.pot.splice(Number(d.unpot), 1); this.render() }
       if (d.cook !== undefined) this.cook()
@@ -260,6 +283,7 @@ export class UI {
       if (d.draftGo !== undefined) this.finishAdopt()
       if (d.move) { this.h.movePet(this.s.selected, Number(d.move)); this.render() }
       if (d.selectPet) { this.h.select(Number(d.selectPet)); this.render() }
+      if (d.rename !== undefined) this.rename()
       if (d.reset !== undefined) {
         if (this.confirmReset) return this.h.reset()
         this.confirmReset = true
@@ -430,6 +454,14 @@ export class UI {
     return `${Math.floor(p)}/${target}${timed ? ' с' : ''}`
   }
 
+  /** скільки назбирано в совку: значок на кнопці */
+  scoopLoad(n: number, cap: number) {
+    const el = document.getElementById('scoop-load')
+    if (!el) return
+    el.textContent = n ? `${n}/${cap}` : ''
+    el.classList.toggle('full', n >= cap)
+  }
+
   toast(msg: string) {
     const t = document.createElement('div')
     t.textContent = msg
@@ -455,7 +487,8 @@ export class UI {
 
   /** перемалювати відкрите вікно, якщо воно залежить від стану */
   refresh() {
-    if ((document.activeElement as HTMLInputElement | null)?.type === 'range') return
+    const active = document.activeElement as HTMLInputElement | null
+    if (active?.type === 'range' || active?.id === 'rename-pet') return
     if (this.modal === 'traits' || this.modal === 'shop') this.render()
   }
 
@@ -467,9 +500,30 @@ export class UI {
     const it = ITEMS[id]
     const c = this.cage
     if (c.owned.includes(id) || !canPay(this.s, it.price)) return
+    const no = this.h.placeNew(c.id, id)
+    if (no) return this.toast(no)
     pay(this.s, it.price)
     c.owned.push(id)
-    this.toast(`${it.icon} ${it.name} — у клітці №${c.slot + 1}!`)
+    this.toast(`${it.icon} ${it.name} — у клітці №${c.slot + 1}! Переставити можна рукою 🫳`)
+    this.h.change()
+    this.render()
+  }
+
+  private buyCat(sex: CatSex) {
+    if (this.s.cats.length >= CAT_MAX || !canPay(this.s, CAT_PRICE)) return
+    pay(this.s, CAT_PRICE)
+    this.h.buyCat(sex)
+    this.h.change()
+    this.render()
+  }
+
+  private buyGear(id: CatGear) {
+    const g = CAT_GEAR[id]
+    if (!canPay(this.s, g.price)) return
+    const no = this.h.buyGear(id)
+    if (no) return this.toast(no)
+    pay(this.s, g.price)
+    this.toast(`${g.icon} ${g.name} — у квартирі! Переставити можна рукою ✋`)
     this.h.change()
     this.render()
   }
@@ -568,12 +622,19 @@ export class UI {
               <small>${this.progressText(t.progress, def.target, def.event)}</small></div>
             <span class="reward">🪙 ${def.reward}</span></div>`
         }).join('')}</div>
-        <p>${g.dayDone ? '🌟 Усе виконано! Нові завдання — завтра.' : 'Виконай усі три — отримаєш бонус і продовжиш серію.'}</p>
+        <p>${g.dayDone
+          ? '🌟 Серію продовжено! Виконані завдання замінюються новими — виконуй, скільки хочеш, за монети.'
+          : 'Виконай усі завдання — отримаєш бонус за день і одразу нові завдання.'}</p>
         <h3>Досягнення ${got}/${all}</h3>
         <div class="achievements">${Object.entries(ACHIEVEMENTS).map(([id, a]) => {
           const has = g.achievements.includes(id)
+          const p = a.progress(s)
+          const pct = Math.min(100, (p.value / p.target) * 100)
           return `<div class="ach ${has ? 'got' : ''}" title="${a.desc} · 🪙 ${a.reward}">
-            <span>${has ? a.icon : '🔒'}</span><b>${a.name}</b><small>${a.desc}</small></div>`
+            <span>${has ? a.icon : '🔒'}</span>
+            <div class="ach-body"><b>${a.name}</b><small>${a.desc}</small>
+              <div class="bar-mini"><em style="width:${pct}%"></em></div>
+              <small class="ach-count">${has ? '✅ Виконано' : achieveProgressText(p)}</small></div></div>`
         }).join('')}</div>`
     } else body = this.traitsBody()
     // те саме вікно перемальовується (купівля, повзунки) — прокрутка лишається, де була
@@ -594,7 +655,9 @@ export class UI {
   private shopBody() {
     const s = this.s, c = this.cage
     const residents = new Set(s.pets.filter((p) => p.cage === c.id).map((p) => p.species))
-    const items = (Object.keys(ITEMS) as ItemId[]).filter((id) => itemFits(id, residents))
+    // спершу те, що цікаве мешканцям цієї клітки
+    const items = (Object.keys(ITEMS) as ItemId[]).sort((a, b) => Number(!itemFits(a, residents)) - Number(!itemFits(b, residents)))
+    const fans = (id: ItemId) => ITEMS[id].species!.map((sp) => SPECIES[sp].icon).join('')
     const next = c.size < 2 ? EXPAND_PRICE[c.size] : 0
     const full = s.pets.length >= MAX_PETS
     const climbersOnly = [...residents].every((sp) => SPECIES[sp].climber)
@@ -611,6 +674,22 @@ export class UI {
         return `<div class="row-item"><span class="ic">${SPECIES[sp].icon}</span>
           <div><b>${SPECIES[sp].name}</b><small>${note}</small></div>
           <button data-adopt="${sp}" ${full || !home.cage || !canPay(s, SPECIES[sp].price) ? 'disabled' : ''}>🪙 ${SPECIES[sp].price}</button></div>`
+      }).join('')}</div>
+      <h3>Котики</h3>
+      <p class="muted">${s.cats.length
+        ? `Уже живуть: ${s.cats.map((k) => `${k.name} ${sexIcon(k.sex)}${isKitten(k) ? ' (кошеня)' : ''}${k.pregnancy ? ' 🤰' : ''}${k.fav ? ` (улюблена: ${CAT_GEAR[k.fav].icon})` : ''}`).join(', ')}. Котик і кішечка заведуть кошенят.`
+        : 'Котика ще нема. Котик і кішечка разом заведуть кошенят.'}</p>
+      <div class="list">${(['m', 'f'] as CatSex[]).map((sex) => {
+        const catsFull = s.cats.length >= CAT_MAX
+        return `<div class="row-item"><span class="ic">🐈</span>
+          <div><b>${sex === 'm' ? '♂ Котик' : '♀ Кішечка'}</b><small>${catsFull ? `Більше ${CAT_MAX} котиків квартира не вмістить` : 'Живе на волі в квартирі, їсть зі спільних мисок на кухні'}</small></div>
+          <button data-buy-cat="${sex}" ${catsFull || !canPay(s, CAT_PRICE) ? 'disabled' : ''}>🪙 ${CAT_PRICE}</button></div>`
+      }).join('')}
+      ${(Object.keys(CAT_GEAR) as CatGear[]).map((id) => {
+        const g = CAT_GEAR[id], n = (s.decor ?? []).filter((d) => d.kind === id).length
+        return `<div class="row-item"><span class="ic">${g.icon}</span>
+          <div><b>${g.name}</b><small>${g.desc}${n ? ` · у квартирі: ${n}` : ''}</small></div>
+          <button data-buy-gear="${id}" ${!canPay(s, g.price) ? 'disabled' : ''}>🪙 ${g.price}</button></div>`
       }).join('')}</div>
       <h3>Клітки</h3>
       <div class="list">
@@ -635,7 +714,8 @@ export class UI {
       <div class="list">${items.map((id) => {
         const it = ITEMS[id], own = c.owned.includes(id)
         return `<div class="row-item"><span class="ic">${it.icon}</span>
-          <div><b>${it.name}</b><small>${it.desc}</small></div>
+          <div><b>${it.name}</b><small>${it.desc}${it.species ? ` · ${fans(id)}` : ''}${!itemFits(id, residents)
+            ? ` · <span class="warn">мешканцям №${c.slot + 1} нецікаво</span>` : ''}</small></div>
           <button data-buy-item="${id}" ${own || !canPay(s, it.price) ? 'disabled' : ''}>${own ? 'Є' : `🪙 ${it.price}`}</button></div>`
       }).join('')}</div>
       <h3>Продукти</h3>
@@ -677,6 +757,17 @@ export class UI {
       ${TRAITS.map(([id, name]) => row('trait', id, '', name, p.traits[id])).join('')}`
   }
 
+  /** перейменувати вибрану тваринку з поля у вікні характеру */
+  private rename() {
+    const input = document.querySelector<HTMLInputElement>('#rename-pet')
+    const name = input?.value.trim() ?? ''
+    if (!name) return this.toast('Ім\'я не може бути порожнім')
+    if (name === this.pet.name) return
+    this.h.rename(this.s.selected, name)
+    this.toast(`✏️ Тепер це ${name}`)
+    this.render()
+  }
+
   private traitsBody() {
     const s = this.s, p = this.pet
     const food = (known: boolean, id: FoodId) => (known ? `${FOODS[id].icon} ${FOODS[id].name}` : '❔ ще не відомо')
@@ -696,6 +787,10 @@ export class UI {
     const parents = p.parents?.map((id) => petById(s, id)?.name).filter(Boolean)
     return `
       <h2>📖 ${esc(p.name)} ${sexIcon(p.sex)}</h2>
+      <div class="rename">
+        <input id="rename-pet" maxlength="20" value="${esc(p.name)}" placeholder="Нове ім'я" aria-label="Нове ім'я" />
+        <button data-rename>✏️ Перейменувати</button>
+      </div>
       <p class="muted">${SPECIES[p.species].name} · ${isAdult(p) ? 'дорослий вік' : `малюк, підріс на ${Math.round(growth(p) * 100)}%`}${parents?.length ? ` · батьки: ${parents.map((n) => esc(n!)).join(' і ')}` : ''}</p>
       <p>Окрас: ${swatches(p.look)} <b>${describeLook(p.look)}</b></p>
       ${s.settings?.free ? this.creativeBody(p) : TRAITS.map(([id, name]) => `

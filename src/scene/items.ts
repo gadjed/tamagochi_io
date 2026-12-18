@@ -1,10 +1,11 @@
 import * as THREE from 'three'
-import { FOODS, SPECIES, type FoodId, type ItemId, type Species, type Spots } from '../config'
+import { FOODS, SPECIES, turn, turnRect, type FoodId, type ItemId, type PlaceId, type Placement, type Species, type Spots } from '../config'
 import type { Rect, Zone } from '../brain'
 import type { Cage } from '../state'
 import { at, ball, box, capsule, cyl, mat } from './prims'
 
-export interface Obstacle { x: number; z: number; r: number }
+/** кругла перешкода; lvl — на якому поверсі (без нього — на дні чи підлозі) */
+export interface Obstacle { x: number; z: number; r: number; lvl?: number }
 
 export function foodMesh(id: FoodId): THREE.Object3D {
   const g = new THREE.Group()
@@ -70,6 +71,46 @@ function bowl(color: number) {
   return g
 }
 
+/** лежанка: м'який валик по колу і подушечка */
+function bedMesh() {
+  const g = new THREE.Group()
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.58, 0.2, 10, 28), mat(0x91a7ff, 0.95))
+  rim.rotation.x = Math.PI / 2
+  rim.castShadow = true
+  g.add(at(rim, 0, 0.2, 0), at(cyl(0xdbe4ff, 0.6, 0.62, 0.14), 0, 0.08, 0))
+  return g
+}
+
+/** маленька хатка: куполок із круглим входом спереду */
+function hutMesh() {
+  const g = new THREE.Group()
+  const m = mat(0xc9a36b, 0.9)
+  m.side = THREE.DoubleSide
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(0.82, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), m)
+  dome.castShadow = true
+  const door = new THREE.Mesh(new THREE.CircleGeometry(0.34, 18), mat(0x3b2a1a, 1))
+  door.position.set(0, 0.3, 0.8)
+  const thatch = at(cyl(0xa47148, 0.06, 0.18, 0.3), 0, 0.9, 0)
+  g.add(dome, door, thatch, at(cyl(0xe9d8b4, 0.8, 0.8, 0.05), 0, 0.02, 0))
+  return g
+}
+
+/** гамак-навіс для свинок: тканина між чотирма стійками, під нею — затишна тінь */
+function hammockMesh() {
+  const g = new THREE.Group()
+  const post = mat(0xadb5bd, 0.4)
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) g.add(at(cyl(post, 0.04, 0.04, 1.6), sx * 1.0, 0.8, sz * 0.65))
+  const cloth = mat(0xf06595, 0.95)
+  cloth.side = THREE.DoubleSide
+  // провисла тканина: половинка циліндра донизу
+  const sag = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.66, 2.0, 18, 1, true, Math.PI / 2, Math.PI), cloth)
+  sag.rotation.z = Math.PI / 2
+  sag.scale.set(1, 1, 0.45)
+  sag.castShadow = true
+  g.add(at(sag, 0, 1.55, 0))
+  return g
+}
+
 export class Equipment {
   root = new THREE.Group()
   obstacles: Obstacle[] = []
@@ -78,15 +119,19 @@ export class Equipment {
   /** хатинка: усередину — лише через дверцята */
   zones: Zone[] = []
   drinker = new THREE.Group()
-  private water!: THREE.Mesh
+  private water?: THREE.Mesh
   private waterFull = 1
   private hay?: THREE.Object3D
   wheelRotor?: THREE.Object3D
   private key = ''
 
-  /** hk — розмір хатинки під найбільшого мешканця */
-  sync(c: Cage, SPOTS: Spots, halfW: number, hk = 1) {
-    const key = c.owned.join() + ':' + halfW + ':' + hk
+  /** place — де стоїть кожен предмет; hk — розмір хатинки під найбільшого мешканця;
+   * builtins — миска й поїлка (у клітці є завжди, на підлозі квартири — ні); levelY — висота поверхів */
+  sync(c: Cage, place: Partial<Record<PlaceId, Placement>>, SPOTS: Spots, halfW: number, hk = 1,
+    opts: { builtins?: boolean; levelY?: readonly number[] } = {}) {
+    const builtins = opts.builtins ?? true
+    const levelY = opts.levelY ?? [0]
+    const key = c.owned.join() + ':' + JSON.stringify(place) + ':' + halfW + ':' + hk + ':' + builtins
     if (key === this.key) return
     this.key = key
     this.root.clear()
@@ -94,32 +139,50 @@ export class Equipment {
     this.boxes = []
     this.zones = []
     this.drinker = new THREE.Group()
+    this.water = undefined
     this.hay = this.wheelRotor = undefined
     const has = (id: ItemId) => c.owned.includes(id)
-
-    const food = bowl(0xff922b)
-    this.root.add(at(food, SPOTS.food.x, 0, SPOTS.food.z))
-
-    const waterMat = new THREE.MeshStandardMaterial({ color: 0x3bc9db, roughness: 0.15, transparent: true, opacity: 0.8 })
-    if (has('bottle')) {
-      const glass = new THREE.MeshStandardMaterial({ color: 0xe7f5ff, transparent: true, opacity: 0.35, roughness: 0.1, depthWrite: false })
-      this.water = cyl(waterMat, 0.3, 0.3, 1.5)
-      this.waterFull = 1.5
-      const nozzle = cyl(0xadb5bd, 0.06, 0.06, 0.7)
-      nozzle.rotation.z = 0.9
-      this.drinker.add(
-        at(cyl(glass, 0.35, 0.35, 1.65), 0, 2.0, 0), this.water,
-        at(cyl(0xe64980, 0.37, 0.37, 0.2), 0, 2.9, 0), at(nozzle, 0.25, 0.95, 0),
-      )
-      this.drinker.position.set(-halfW + 0.35, 0, SPOTS.water.z)
-    } else {
-      this.water = cyl(waterMat, 0.53, 0.48, 0.22)
-      this.waterFull = 0.22
-      this.drinker.add(bowl(0x748ffc), this.water)
-      this.drinker.position.set(SPOTS.water.x, 0, SPOTS.water.z)
-      this.obstacles.push({ x: SPOTS.water.x, z: SPOTS.water.z, r: 0.6 })
+    const P = (id: PlaceId): Placement => place[id] ?? { x: SPOTS[id as keyof Spots].x, z: SPOTS[id as keyof Spots].z, lvl: 0 }
+    /** поставити предмет на його місце й повернути; userData.item — щоб рукою можна було взяти й переставити */
+    const put = (id: PlaceId, g: THREE.Object3D) => {
+      const p = P(id)
+      g.position.set(p.x, levelY[p.lvl] ?? 0, p.z)
+      g.rotation.y = ((p.rot ?? 0) * Math.PI) / 2
+      g.userData.item = id
+      this.root.add(g)
+      return p
     }
-    this.root.add(this.drinker)
+    /** кругла перешкода, зсунута в осях предмета */
+    const obstacle = (p: Placement, dx: number, dz: number, r: number) => {
+      const q = turn(p, dx, dz)
+      this.obstacles.push({ x: q.x, z: q.z, r, lvl: p.lvl })
+    }
+
+    if (builtins) {
+      // через миску з кормом тваринки ступають: їжу насипають просто в неї
+      put('food', bowl(0xff922b))
+
+      const waterMat = new THREE.MeshStandardMaterial({ color: 0x3bc9db, roughness: 0.15, transparent: true, opacity: 0.8 })
+      if (has('bottle')) {
+        const glass = new THREE.MeshStandardMaterial({ color: 0xe7f5ff, transparent: true, opacity: 0.35, roughness: 0.1, depthWrite: false })
+        this.water = cyl(waterMat, 0.3, 0.3, 1.5)
+        this.waterFull = 1.5
+        const nozzle = cyl(0xadb5bd, 0.06, 0.06, 0.7)
+        nozzle.rotation.z = 0.9
+        this.drinker.add(
+          at(cyl(glass, 0.35, 0.35, 1.65), 0, 2.0, 0), this.water,
+          at(cyl(0xe64980, 0.37, 0.37, 0.2), 0, 2.9, 0), at(nozzle, 0.25, 0.95, 0),
+        )
+        this.drinker.position.set(-halfW + 0.35, 0, SPOTS.water.z)
+      } else {
+        this.water = cyl(waterMat, 0.53, 0.48, 0.22)
+        this.waterFull = 0.22
+        this.drinker.add(bowl(0x748ffc), this.water)
+        const wp = put('water', this.drinker)
+        this.obstacles.push({ x: wp.x, z: wp.z, r: 0.6 })
+      }
+      if (!this.drinker.parent) this.root.add(this.drinker)
+    }
 
     if (has('house')) {
       const g = new THREE.Group()
@@ -127,7 +190,8 @@ export class Equipment {
       const roof = new THREE.Mesh(new THREE.ConeGeometry(1.75, 1.0, 4), mat(0xe03131))
       roof.rotation.y = Math.PI / 4
       roof.castShadow = true
-      g.add(
+      const body = new THREE.Group()
+      body.add(
         at(box(wood, 2.2, 1.35, 0.1), 0, 0.68, -0.9),
         at(box(wood, 0.1, 1.35, 1.9), -1.1, 0.68, 0),
         at(box(wood, 0.1, 1.35, 1.9), 1.1, 0.68, 0),
@@ -136,20 +200,22 @@ export class Equipment {
         at(box(wood, 1.2, 0.3, 0.1), 0, 1.2, 0.9),
         at(roof, 0, 1.85, 0),
       )
-      g.scale.setScalar(hk)
-      this.root.add(at(g, SPOTS.house.x, 0, SPOTS.house.z))
-      // стінки тверді, вхід — лише спереду
-      const hx = SPOTS.house.x, hz = SPOTS.house.z, k = hk
+      body.scale.setScalar(hk)
+      g.add(body)
+      const hp = put('house', g)
+      // стінки тверді, вхід — лише спереду (у повернутої хатинки — туди, куди її повернули)
+      const k = hk
       const wall = (x0: number, x1: number, z0: number, z1: number) =>
-        this.boxes.push({ minX: hx + x0 * k, maxX: hx + x1 * k, minZ: hz + z0 * k, maxZ: hz + z1 * k })
+        this.boxes.push(turnRect(hp, { minX: x0 * k, maxX: x1 * k, minZ: z0 * k, maxZ: z1 * k }))
       wall(-1.16, 1.16, -0.96, -0.84)
       wall(-1.16, -1.04, -0.96, 0.96)
       wall(1.04, 1.16, -0.96, 0.96)
       wall(-1.16, -0.6, 0.84, 0.96)
       wall(0.6, 1.16, 0.84, 0.96)
+      const door = turn(hp, 0, 0.45 * k), out = turn(hp, 0, 0.96 * k + 0.6)
       this.zones.push({
-        minX: hx - 1.04 * k, maxX: hx + 1.04 * k, minZ: hz - 0.84 * k, maxZ: hz + 0.84 * k,
-        doors: [{ x: hx, z: hz + 0.45 * k, ox: hx, oz: hz + 0.96 * k + 0.6, to: -1 }],
+        ...turnRect(hp, { minX: -1.04 * k, maxX: 1.04 * k, minZ: -0.84 * k, maxZ: 0.84 * k }),
+        doors: [{ x: door.x, z: door.z, ox: out.x, oz: out.z, to: -1 }],
       })
     }
 
@@ -174,8 +240,7 @@ export class Equipment {
       rotor.position.y = 1.45
       this.wheelRotor = rotor
       g.add(rotor, at(box(0x5f3dc4, 0.2, 1.5, 0.15), 0, 0.75, -0.58), at(box(0x5f3dc4, 1.6, 0.12, 0.6), 0, 0.06, -0.4))
-      this.root.add(at(g, SPOTS.wheel.x, 0, SPOTS.wheel.z))
-      this.obstacles.push({ x: SPOTS.wheel.x, z: SPOTS.wheel.z - 0.2, r: 1.0 })
+      obstacle(put('wheel', g), 0, -0.2, 1.0)
     }
 
     if (has('hayrack')) {
@@ -195,8 +260,12 @@ export class Equipment {
       hay.position.set(0, 0.35, -0.05)
       this.hay = hay
       g.add(hay, at(box(wood, 2, 1.3, 0.08), 0, 0.75, -0.3))
-      this.root.add(at(g, SPOTS.hayrack.x, 0, SPOTS.hayrack.z))
-      this.obstacles.push({ x: SPOTS.hayrack.x, z: SPOTS.hayrack.z - 0.2, r: 0.75 })
+      // висить на стінці: піднята над дном, задня дошка — до прутів, два гачки зверху
+      g.position.set(0, 0.55, 0)
+      for (const x of [-0.7, 0.7]) g.add(at(box(0x868e96, 0.06, 0.25, 0.25), x, 1.45, -0.32))
+      const mount = new THREE.Group()
+      mount.add(g)
+      obstacle(put('hayrack', mount), 0, -0.1, 0.55)
     }
 
     if (has('tunnel')) {
@@ -209,34 +278,41 @@ export class Equipment {
         seg.rotation.z = Math.PI / 2
         g.add(at(seg, (i - 2.5) * 0.45, 0.62, 0))
       })
-      this.root.add(at(g, SPOTS.tunnel.x, 0, SPOTS.tunnel.z))
-      const { x, z } = SPOTS.tunnel
+      const tp = put('tunnel', g)
       this.boxes.push(
-        { minX: x - 1.35, maxX: x + 1.35, minZ: z + 0.68, maxZ: z + 0.86 },
-        { minX: x - 1.35, maxX: x + 1.35, minZ: z - 0.86, maxZ: z - 0.68 },
+        turnRect(tp, { minX: -1.35, maxX: 1.35, minZ: 0.68, maxZ: 0.86 }),
+        turnRect(tp, { minX: -1.35, maxX: 1.35, minZ: -0.86, maxZ: -0.68 }),
       )
     }
 
     if (has('chew')) {
+      const g = new THREE.Group()
       const log = cyl(0x8a5a32, 0.28, 0.28, 1.3)
       log.rotation.z = Math.PI / 2
-      this.root.add(at(log, SPOTS.chew.x, 0.28, SPOTS.chew.z))
-      this.obstacles.push({ x: SPOTS.chew.x, z: SPOTS.chew.z, r: 0.5 })
+      g.add(at(log, 0, 0.28, 0))
+      obstacle(put('chew', g), 0, 0, 0.5)
     }
 
     if (has('litter')) {
       const g = new THREE.Group()
       g.add(at(box(0xfaa2c1, 2, 0.12, 1.6), 0, 0.06, 0), at(box(0xf1f3f5, 1.8, 0.06, 1.4), 0, 0.14, 0))
-      this.root.add(at(g, SPOTS.litter.x, 0, SPOTS.litter.z))
+      put('litter', g)
     }
+
+    // на лежанці, у хатці й під гамаком сплять — тож це не перешкоди
+    if (has('bed')) put('bed', bedMesh())
+    if (has('hut')) put('hut', hutMesh())
+    if (has('hammock')) put('hammock', hammockMesh())
   }
 
   update(s: Cage) {
-    const k = Math.max(0.02, s.water / 100)
-    this.water.visible = s.water > 1
-    this.water.scale.y = k
-    const h = this.waterFull * k
-    this.water.position.y = this.waterFull > 1 ? 1.25 + h / 2 : 0.04 + h / 2
+    if (this.water) {
+      const k = Math.max(0.02, s.water / 100)
+      this.water.visible = s.water > 1
+      this.water.scale.y = k
+      const h = this.waterFull * k
+      this.water.position.y = this.waterFull > 1 ? 1.25 + h / 2 : 0.04 + h / 2
+    }
     if (this.hay) this.hay.scale.setScalar(0.25 + 0.75 * (s.hay / 100))
   }
 }

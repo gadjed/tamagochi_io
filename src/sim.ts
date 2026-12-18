@@ -175,17 +175,16 @@ export function applyOffline(s: Save, elapsedSec: number, rnd: () => number = Ma
       p.stats.fur = clamp(p.stats.fur - 20)
     }
   }
-  // котик сам собі господар: їсть і п'є зі своїх мисок
-  const cat = s.cat
-  if (cat) {
-    const k = Math.min(Math.max(0, elapsedSec), OFFLINE_CAP_SEC) * OFFLINE_SCALE
+  // котики самі собі господарі: їдять і п'ють зі спільних мисок
+  const k = Math.min(Math.max(0, elapsedSec), OFFLINE_CAP_SEC) * OFFLINE_SCALE
+  for (const cat of s.cats ?? []) {
     cat.stats.satiety = clamp(cat.stats.satiety - k * 0.05)
     cat.stats.hydration = clamp(cat.stats.hydration - k * 0.06)
-    const eatK = Math.min(cat.bowl, 100 - cat.stats.satiety)
-    cat.bowl -= eatK
+    const eatK = Math.min(s.catBowls.bowl, 100 - cat.stats.satiety)
+    s.catBowls.bowl -= eatK
     cat.stats.satiety += eatK
-    const drinkK = Math.min(cat.water, 100 - cat.stats.hydration)
-    cat.water -= drinkK
+    const drinkK = Math.min(s.catBowls.water, 100 - cat.stats.hydration)
+    s.catBowls.water -= drinkK
     cat.stats.hydration += drinkK
   }
 }

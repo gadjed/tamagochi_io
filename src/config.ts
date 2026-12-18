@@ -47,27 +47,77 @@ export function cookResult(a: FoodId, b: FoodId): FoodId {
 }
 
 export type ItemId =
-  | 'house' | 'bottle' | 'wheel' | 'hayrack' | 'ball' | 'chew' | 'tunnel' | 'litter'
+  | 'house' | 'bottle' | 'wheel' | 'hayrack' | 'ball' | 'chew' | 'tunnel' | 'litter' | 'bed' | 'hut' | 'hammock'
 
 export interface ItemDef {
   name: string
   icon: string
   price: number
   desc: string
-  /** лише для цих видів */
+  /** цікаве лише цим видам: інші його просто не помічають */
   species?: Species[]
+  /** скільки місця займає: радіус */
+  r: number
+  /** велике чи важке — лише на дно клітки або на підлогу, не на полицю */
+  floor?: boolean
+  /** не переставляється: кріпиться до стінки чи котиться саме */
+  fixed?: boolean
+  /** висить на стінці клітки: притягується до найближчої стінки, сіном досередини */
+  wall?: boolean
 }
 
 export const ITEMS: Record<ItemId, ItemDef> = {
-  chew: { name: 'Гризак', icon: '🪵', price: 40, desc: 'Можна гризти, коли нудно' },
-  ball: { name: "М'ячик", icon: '⚽', price: 50, desc: 'Можна штовхати по клітці' },
-  house: { name: 'Хатинка', icon: '🏠', price: 60, desc: 'Швидший сон і сховок, коли страшно' },
-  bottle: { name: 'Поїлка-пляшечка', icon: '🍼', price: 80, desc: 'Вода витрачається втричі повільніше' },
-  litter: { name: 'Лоток', icon: '🚽', price: 90, desc: 'Більшість какульок — в одному місці' },
-  hayrack: { name: 'Сінниця', icon: '🌾', price: 100, desc: 'Травоїдні самі їдять сіно, коли голодні', species: ['guinea', 'rabbit', 'chinchilla'] },
-  wheel: { name: 'Колесо', icon: '🎡', price: 120, desc: 'Бігати в колесі й веселитися', species: ['hamster', 'chinchilla'] },
-  tunnel: { name: 'Тунель', icon: '🌈', price: 140, desc: 'Пробіжки крізь тунель' },
+  chew: { name: 'Гризак', icon: '🪵', price: 40, desc: 'Можна гризти, коли нудно', r: 0.7 },
+  ball: { name: "М'ячик", icon: '⚽', price: 50, desc: 'Можна штовхати по клітці', r: 0.4, fixed: true },
+  bed: { name: 'Лежанка', icon: '🛏️', price: 50, desc: "М'яке місце для сну. Можна поставити на полицю", species: ['hamster', 'chinchilla'], r: 0.8 },
+  house: { name: 'Хатинка', icon: '🏠', price: 60, desc: 'Швидший сон і сховок, коли страшно', r: 1.5, floor: true },
+  hut: { name: 'Маленька хатка', icon: '🛖', price: 70, desc: 'Затишна схованка для сну. Можна поставити на полицю', species: ['hamster', 'chinchilla'], r: 0.9 },
+  bottle: { name: 'Поїлка-пляшечка', icon: '🍼', price: 80, desc: 'Вода витрачається втричі повільніше', r: 0.5, fixed: true },
+  hammock: { name: 'Гамак', icon: '🏕️', price: 80, desc: 'Гамак-навіс: свинки обожнюють спати під ним', species: ['guinea'], r: 1.3, floor: true },
+  litter: { name: 'Лоток', icon: '🚽', price: 90, desc: 'Більшість какульок — в одному місці', r: 1.2, floor: true },
+  hayrack: { name: 'Сінниця', icon: '🌾', price: 100, desc: 'Висить на стінці клітки: травоїдні самі їдять сіно, коли голодні', species: ['guinea', 'rabbit', 'chinchilla'], r: 1.1, floor: true, wall: true },
+  wheel: { name: 'Колесо', icon: '🎡', price: 120, desc: 'Бігати в колесі й веселитися', species: ['hamster', 'chinchilla'], r: 1.3, floor: true },
+  tunnel: { name: 'Тунель', icon: '🌈', price: 140, desc: 'Пробіжки крізь тунель', r: 1.6, floor: true },
 }
+
+/** де стоїть предмет: x, z у клітці (чи квартирі), поверх і поворот чвертями оберту (0…3) */
+export interface Placement { x: number; z: number; lvl: number; rot?: number }
+
+/** що можна переставляти: куплене й миски, які є в кожній клітці */
+export type PlaceId = ItemId | 'food' | 'water'
+
+/** миски: не продаються, але переставляються в межах своєї клітки */
+export const BUILTINS: Record<'food' | 'water', { name: string; icon: string; r: number }> = {
+  food: { name: 'Миска для корму', icon: '🥣', r: 0.75 },
+  water: { name: 'Миска з водою', icon: '💧', r: 0.7 },
+}
+
+export const isBuiltin = (id: PlaceId): id is 'food' | 'water' => id === 'food' || id === 'water'
+
+/** розмір, назва і чи лише на дно — для будь-якого переставного */
+export function placeDef(id: PlaceId): { name: string; r: number; floor?: boolean; fixed?: boolean; wall?: boolean } {
+  return isBuiltin(id) ? { ...BUILTINS[id], floor: true } : ITEMS[id]
+}
+
+/** точка поруч із предметом у його власних осях (dx — праворуч, dz — уперед), з урахуванням повороту.
+ * Той самий поворот, що й rotation.y у three.js */
+export function turn(p: { x: number; z: number; rot?: number }, dx: number, dz: number) {
+  const a = ((p.rot ?? 0) * Math.PI) / 2, c = Math.round(Math.cos(a)), s = Math.round(Math.sin(a))
+  return { x: p.x + dx * c + dz * s, z: p.z - dx * s + dz * c }
+}
+
+/** прямокутник у власних осях предмета → у осях клітки (поворот чвертями лишає його прямим) */
+export function turnRect(p: { x: number; z: number; rot?: number }, r: { minX: number; maxX: number; minZ: number; maxZ: number }) {
+  const a = turn(p, r.minX, r.minZ), b = turn(p, r.maxX, r.maxZ)
+  return { minX: Math.min(a.x, b.x), maxX: Math.max(a.x, b.x), minZ: Math.min(a.z, b.z), maxZ: Math.max(a.z, b.z) }
+}
+
+/** куди тваринка підходить до предмета (у його осях): ці місця мають лишатися всередині клітки */
+export const APPROACH: Partial<Record<ItemId, [number, number][]>> = {
+  house: [[0, 1.5]], wheel: [[0, 1.4]], hayrack: [[0, 1.4]], chew: [[0, 1.2]], tunnel: [[-2.2, 0], [2.2, 0]],
+}
+/** чи цікавий предмет цьому виду */
+export const interests = (id: ItemId, sp: Species) => !ITEMS[id].species || ITEMS[id].species!.includes(sp)
 
 export interface SpeciesDef {
   name: string
@@ -81,6 +131,8 @@ export interface SpeciesDef {
   room: number
   /** лазить по поверхах — живе в багатоповерховій клітці */
   climber: boolean
+  /** як потрапляє на меблі на вигулі: застрибує на низькі чи видирається по оббивці; без цього — лише по підлозі */
+  perch?: 'jump' | 'climb'
   /** чим купати: пісок, вода або щітка */
   bath: 'sand' | 'water' | 'brush'
   /** від центру до носа і радіус тіла (для зустрічей і розштовхування) */
@@ -100,7 +152,7 @@ export function itemFits(id: ItemId, residents: Set<Species>) {
 export const SPECIES: Record<Species, SpeciesDef> = {
   hamster: {
     name: "Хом'як", many: "хом'яків", icon: '🐹', blurb: 'Маленький, швидкий, щокатий. Обожнює колесо й драбинки.',
-    speed: 2.7, price: 120, room: 1, climber: true, bath: 'sand', reach: 0.87, radius: 0.55, house: 1,
+    speed: 2.7, price: 120, room: 1, climber: true, perch: 'climb', bath: 'sand', reach: 0.87, radius: 0.55, house: 1,
     names: { f: 'Хрумка', m: 'Хрумчик' },
   },
   guinea: {
@@ -110,12 +162,12 @@ export const SPECIES: Record<Species, SpeciesDef> = {
   },
   chinchilla: {
     name: 'Шиншила', many: 'шиншил', icon: '🐭', blurb: 'Найм\'якше хутро на світі. Стрибає по полицях і купається в піску.',
-    speed: 3.1, price: 220, room: 1.5, climber: true, bath: 'sand', reach: 1.05, radius: 0.7, house: 1.25,
+    speed: 3.1, price: 220, room: 1.5, climber: true, perch: 'jump', bath: 'sand', reach: 1.05, radius: 0.7, house: 1.25,
     names: { f: 'Сніжка', m: 'Попелюх' },
   },
   rabbit: {
     name: 'Кролик', many: 'кроликів', icon: '🐰', blurb: 'Довгі вуха, пухнастий хвостик. Любить простір і не любить драбин.',
-    speed: 2.9, price: 200, room: 2, climber: false, bath: 'brush', reach: 1.35, radius: 0.85, house: 1.45,
+    speed: 2.9, price: 200, room: 2, climber: false, perch: 'jump', bath: 'brush', reach: 1.35, radius: 0.85, house: 1.45,
     names: { f: 'Зайка', m: 'Вуханчик' },
   },
 }
@@ -148,7 +200,13 @@ export function cageDims(size: number, tiered = false): Dims {
   return { halfW: CAGE_W[Math.max(0, Math.min(2, size))], halfD: CAGE_D, height: tiered ? CAGE_H_TIERED : CAGE_H }
 }
 
-export type Spots = Record<'food' | 'water' | 'house' | 'wheel' | 'hayrack' | 'litter' | 'tunnel' | 'chew', { x: number; z: number }>
+/** як далеко від краю дна висить настінна річ (сінниця) */
+export const WALL_GAP = 0.35
+/** півширини сінниці вздовж стінки */
+export const WALL_HALF = 1.05
+
+export interface Spot { x: number; z: number; lvl?: number; rot?: number }
+export type Spots = Record<'food' | 'water' | 'house' | 'wheel' | 'hayrack' | 'litter' | 'tunnel' | 'chew' | 'bed' | 'hut' | 'hammock', Spot>
 
 /** місця обладнання прив'язані до стінок, тож у ширшій клітці воно розходиться */
 export function spots(d: Dims): Spots {
@@ -158,10 +216,14 @@ export function spots(d: Dims): Spots {
     water: { x: -W + 1.3, z: 0.1 },
     house: { x: W - 1.8, z: -D + 1.6 },
     wheel: { x: 0.2, z: -D + 1.0 },
-    hayrack: { x: 0.2, z: -D + 0.6 },
+    hayrack: { x: 0.2, z: -D + WALL_GAP },
     litter: { x: -W + 1.4, z: -D + 1.2 },
     tunnel: { x: W - 2.9, z: D - 1.5 },
     chew: { x: -2.0, z: -D + 0.7 },
+    // нові меблі здебільшого ставляться самі туди, де вільно (див. layout)
+    bed: { x: 2.6, z: D - 1.3 },
+    hut: { x: -0.6, z: D - 1.4 },
+    hammock: { x: -W + 2.4, z: -D + 1.6 },
   }
 }
 

@@ -346,6 +346,14 @@ export class CatModel {
         h.rotation.z = Math.sin(st.t * 1.5) * 0.25
         break
       }
+      case 'held':
+        // на руках: лапки звисають, хвіст униз, трохи погойдується й муркоче
+        b.rotation.x = 0.15
+        this.legs.forEach((l, i) => { l.rotation.x = (i < 2 ? -0.35 : 0.45) + Math.sin(st.t * 1.6 + i) * 0.08 })
+        this.tail.rotation.set(-0.6, Math.sin(st.t * 1.2) * 0.4, 0)
+        h.rotation.set(-0.1, Math.sin(st.t * 0.8) * 0.35, 0)
+        eyesShut = Math.sin(st.t * 0.5) > 0.3
+        break
       case 'petted':
         b.scale.set(1.04, 0.94 + Math.sin(st.t * 18) * 0.012, 1)
         h.rotation.set(-0.25, 0, Math.sin(st.t * 2) * 0.2)

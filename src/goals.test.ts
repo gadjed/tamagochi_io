@@ -113,3 +113,60 @@ describe('міграція', () => {
     expect(m.goals.streak).toBe(0)
   })
 })
+
+describe('прогрес досягнень', () => {
+  it('лічильник показує поточне й ціль, а виконання йде від нього', async () => {
+    const { ACHIEVEMENTS } = await import('./goals')
+    const s = make()
+    expect(ACHIEVEMENTS.feed100.progress(s)).toEqual({ value: 0, target: 100, timed: false })
+    track(s, 'feed', 40)
+    expect(ACHIEVEMENTS.feed100.progress(s).value).toBe(40)
+    expect(ACHIEVEMENTS.feed100.done(s)).toBe(false)
+    track(s, 'feed', 60)
+    expect(ACHIEVEMENTS.feed100.done(s)).toBe(true)
+    expect(ACHIEVEMENTS.pet600.progress(s).timed).toBe(true)
+  })
+})
+
+describe('нові завдання після виконання поточних', () => {
+  /** виконує поточну партію, щоб не покладатися на порядок циклу */
+  const doBatch = (s: Save) => {
+    const batch = s.goals.tasks.map((t) => t.id)
+    const news = batch.flatMap((id) => track(s, DAILY[id].event, DAILY[id].target))
+    return { batch, news }
+  }
+
+  it('одразу видає нову партію без повторів, бонус за день — лише раз', () => {
+    const s = make()
+    rollDay(s, day(17))
+    const { batch: first, news: firstNews } = doBatch(s)
+    expect(firstNews.some((n) => n.type === 'day')).toBe(true)
+    expect(firstNews.some((n) => n.type === 'batch')).toBe(true)
+    expect(s.goals.round).toBe(1)
+    const second = s.goals.tasks.map((t) => t.id)
+    expect(second.length).toBeGreaterThan(0)
+    expect(second.some((id) => first.includes(id))).toBe(false)
+    expect(s.goals.tasks.every((t) => !t.done && t.progress === 0)).toBe(true)
+    expect(s.goals.streak).toBe(1)
+    expect(s.goals.daysDone).toBe(1)
+
+    const coins = s.coins
+    const { news } = doBatch(s)
+    expect(news.some((n) => n.type === 'day')).toBe(false)
+    expect(news.filter((n) => n.type === 'task')).toHaveLength(3)
+    expect(s.goals.round).toBe(2)
+    expect(s.goals.streak).toBe(1)
+    expect(s.goals.daysDone).toBe(1)
+    expect(s.coins).toBeGreaterThan(coins)
+  })
+
+  it('новий день скидає партію до першої', () => {
+    const s = make()
+    rollDay(s, day(17))
+    doBatch(s)
+    doBatch(s)
+    rollDay(s, day(18))
+    expect(s.goals.round).toBe(0)
+    expect(s.goals.tasks.map((t) => t.id)).toEqual(pickDaily(s, '2026-12-18'))
+  })
+})

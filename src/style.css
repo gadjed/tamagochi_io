@@ -32,7 +32,10 @@ button.danger { margin-top: 16px; background: #ffe3e3; color: #c92a2a; }
 .row button { display: grid; justify-items: center; gap: 2px; box-shadow: 0 4px 14px rgba(0,0,0,.12); }
 .row button span { font-size: 24px; }
 .row button small { font-size: 11px; }
-.tools button { min-width: 88px; }
+.tools button { min-width: 88px; position: relative; }
+.tools .load { position: absolute; top: 2px; right: 4px; font-size: 11px; padding: 0 5px; border-radius: 8px; background: #8d6e63; color: #fff; }
+.tools .load:empty { display: none; }
+.tools .load.full { background: #e03131; }
 #foods button { min-width: 52px; padding: 6px; }
 #hint { padding: 6px 12px; border-radius: 99px; background: rgba(40,30,20,.75); color: #fff; font-size: 12px; text-align: center; max-width: 92vw; }
 #toasts { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); display: grid; gap: 6px; justify-items: center; }
@@ -77,12 +80,19 @@ button.danger { margin-top: 16px; background: #ffe3e3; color: #c92a2a; }
 .task .bar-mini em { display: block; height: 100%; border-radius: 99px; background: #f08c00; transition: width .2s; }
 .task.done .bar-mini em { background: #40c057; }
 .task .reward { font-size: 13px; font-weight: 600; padding-right: 4px; }
+.rename { display: flex; gap: 6px; margin: 4px 0 10px; }
+.rename input { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 99px; border: 1px solid #e0d4c4; font: inherit; }
+.rename button { white-space: nowrap; }
 .achievements { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
 .ach { display: grid; grid-template-columns: 30px 1fr; column-gap: 8px; align-items: center; padding: 8px; border-radius: 14px; background: #fff; opacity: .55; }
 .ach.got { opacity: 1; background: #fff3bf; }
-.ach span { grid-row: span 2; font-size: 22px; text-align: center; }
+.ach > span { font-size: 22px; text-align: center; }
 .ach b { font-size: 13px; }
 .ach small { font-size: 11px; opacity: .7; }
+.ach .bar-mini { height: 6px; margin: 5px 0 3px; border-radius: 99px; background: #eee4d8; overflow: hidden; }
+.ach .bar-mini em { display: block; height: 100%; border-radius: 99px; background: #f08c00; transition: width .2s; }
+.ach.got .bar-mini em { background: #40c057; }
+.ach .ach-count { display: block; font-size: 12px; font-weight: 600; opacity: 1; font-variant-numeric: tabular-nums; }
 
 .look-row { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin: -4px 0 12px; text-align: left; }
 .look-row small { font-size: 12px; opacity: .75; }
@@ -107,7 +117,8 @@ button.danger { margin-top: 16px; background: #ffe3e3; color: #c92a2a; }
 .warn { color: #e03131; }
 .love { color: #d6336c; }
 .muted { opacity: .7; font-size: 13px; }
-.side .keys { font-size: 11px; opacity: .65; text-align: right; line-height: 1.4; pointer-events: none; }
+.side .keys { font-size: 11px; opacity: .65; text-align: right; line-height: 1.4; pointer-events: none; width: 0; min-width: 100%; }
+/* довга підказка не розтягує кнопки: вона береться за ширину колонки, а не задає її */
 .panel.stats { max-height: calc(100vh - 130px); overflow: auto; }
 
 .sex-row { display: flex; gap: 8px; margin-bottom: 12px; }
@@ -156,3 +167,10 @@ button.wide { width: 100%; padding: 12px; }
 .slider input { width: 100%; accent-color: #f08c00; }
 .slider b { text-align: right; font-variant-numeric: tabular-nums; }
 .rel input[type=range] { width: 100%; accent-color: #e64980; }
+
+/* велике оновлення й нова версія */
+.release .notes li { display: grid; grid-template-columns: 26px 1fr; gap: 6px; align-items: start; line-height: 1.35; }
+.release .notes li span { font-size: 18px; }
+.release button.wide { width: 100%; margin-top: 10px; }
+.update-bar { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 50; display: flex; gap: 10px; align-items: center;
+  padding: 10px 14px; border-radius: 14px; background: #fffaf3; box-shadow: 0 6px 24px rgba(0,0,0,.22); font-size: 14px; }

@@ -1,0 +1,134 @@
+// Котики: купівля, стать, кошенята, речі для котиків. Чиста логіка без three.js
+import type { Cat, Save } from './state'
+
+export type CatSex = 'm' | 'f'
+
+/** скільки коштує котик у магазині */
+export const CAT_PRICE = 250
+/** більше котиків у квартиру не вміщається (і кошенят теж) */
+export const CAT_MAX = 6
+/** кошеня дорослішає за стільки ігрових секунд */
+export const CAT_ADULT = 1800
+/** вагітність кішки, ігрові секунди */
+export const CAT_PREGNANCY = 900
+/** відпочинок кішки після пологів */
+export const CAT_REST = 1500
+/** скільки кошенят у посліді */
+export const CAT_LITTER: [number, number] = [1, 3]
+
+const NAMES: Record<CatSex, string[]> = {
+  m: ['Мурчик', 'Барсик', 'Рижик', 'Пухнастик', 'Масік', 'Котофей', 'Тигрик', 'Персик', 'Сніжок', 'Вуглик'],
+  f: ['Мурка', 'Ласка', 'Мася', 'Пушинка', 'Багіра', 'Соня', 'Ліза', 'Кіса', 'Зірочка', 'Маркіза'],
+}
+const KITTEN_NAMES: Record<CatSex, string[]> = {
+  m: ['Пиріжок', 'Бублик', 'Кекс', 'Мурчик-молодший', 'Чіп', 'Гудзик', 'Тофі'],
+  f: ['Іриска', 'Кнопочка', 'Мишка', 'Зефірка', 'Плюшка', 'Ягідка', 'Ромашка'],
+}
+
+export const sexIcon = (c: Pick<Cat, 'sex'>) => (c.sex === 'f' ? '♀' : '♂')
+export const catNoun = (c: Pick<Cat, 'sex'>) => (c.sex === 'f' ? 'кішечка' : 'котик')
+
+export function makeCat(id: number, rnd: () => number = Math.random, sex: CatSex = rnd() < 0.5 ? 'm' : 'f', o: Partial<Cat> = {}): Cat {
+  const names = NAMES[sex]
+  return {
+    id,
+    name: names[Math.floor(rnd() * names.length)],
+    sex,
+    seed: Math.floor(rnd() * 1e9),
+    age: CAT_ADULT,
+    fav: randomToy(rnd),
+    stats: { satiety: 70, hydration: 80, energy: 80, fun: 60 },
+    ...o,
+  }
+}
+
+export const isKitten = (c: Cat) => (c.age ?? CAT_ADULT) < CAT_ADULT
+/** розмір: кошеня — трохи більше половини дорослого, росте поступово */
+export const catScale = (c: Cat) => 0.55 + 0.45 * Math.min(1, (c.age ?? CAT_ADULT) / CAT_ADULT)
+
+/** чи можуть ці двоє завести котят */
+export function canMate(a: Cat, b: Cat, total: number) {
+  if (a.sex === b.sex || total >= CAT_MAX) return false
+  const mom = a.sex === 'f' ? a : b
+  const ok = (c: Cat) => !isKitten(c) && c.stats.satiety > 35 && c.stats.fun > 30
+  return ok(a) && ok(b) && !mom.pregnancy && !(mom.rest && mom.rest > 0)
+}
+
+export function conceiveCat(mom: Cat, dad: Cat) {
+  mom.pregnancy = { t: 0, dur: CAT_PREGNANCY, father: dad.id }
+}
+
+export const catPregnancy = (c: Cat) => (c.pregnancy ? Math.min(1, c.pregnancy.t / c.pregnancy.dur) : 0)
+
+/** кошенята від кішки: окрас — мамин або татів, ім'я — дитяче */
+export function birthKittens(s: Save, mom: Cat, rnd: () => number = Math.random): Cat[] {
+  const preg = mom.pregnancy
+  if (!preg) return []
+  const dad = s.cats.find((c) => c.id === preg.father)
+  const room = CAT_MAX - s.cats.length
+  const [lo, hi] = CAT_LITTER
+  const n = Math.max(0, Math.min(room, lo + Math.floor(rnd() * (hi - lo + 1))))
+  const used = new Set(s.cats.map((c) => c.name))
+  const out: Cat[] = []
+  for (let i = 0; i < n; i++) {
+    const sex: CatSex = rnd() < 0.5 ? 'm' : 'f'
+    const pool = KITTEN_NAMES[sex].filter((x) => !used.has(x))
+    const name = pool.length ? pool[Math.floor(rnd() * pool.length)] : `${KITTEN_NAMES[sex][0]} ${i + 2}`
+    used.add(name)
+    const r = rnd()
+    const seed = r < 0.4 ? mom.seed : r < 0.8 && dad ? dad.seed : Math.floor(rnd() * 1e9)
+    const kit = makeCat(s.nextId++, rnd, sex, {
+      name, seed, age: 0, mom: mom.id,
+      stats: { satiety: 80, hydration: 80, energy: 90, fun: 80 },
+    })
+    out.push(kit)
+  }
+  s.cats.push(...out)
+  mom.pregnancy = undefined
+  mom.rest = CAT_REST
+  return out
+}
+
+/** час іде: кошенята ростуть, кішка виношує котят. Повертає, хто народився */
+export function catLife(s: Save, dt: number, rnd: () => number = Math.random) {
+  const births: { mom: Cat; kittens: Cat[] }[] = []
+  for (const c of [...s.cats]) {
+    c.age = (c.age ?? CAT_ADULT) + dt
+    if (c.rest) c.rest = Math.max(0, c.rest - dt)
+    if (c.pregnancy) {
+      c.pregnancy.t += dt
+      if (c.pregnancy.t >= c.pregnancy.dur) births.push({ mom: c, kittens: birthKittens(s, c, rnd) })
+    }
+  }
+  return births
+}
+
+// ---- речі для котиків
+
+export type CatGear = 'catbed' | 'post' | CatToy
+/** іграшки: у кожного котика одна з них — улюблена */
+export type CatToy = 'mouse' | 'yarn' | 'bell' | 'fish'
+export const CAT_TOYS: CatToy[] = ['mouse', 'yarn', 'bell', 'fish']
+export const randomToy = (rnd: () => number = Math.random) => CAT_TOYS[Math.floor(rnd() * CAT_TOYS.length)]
+
+/** наскільки цікава іграшка цьому котику: улюблена — у рази більше за інші */
+export const toyLove = (c: Pick<Cat, 'fav'>, toy: string) => (c.fav === toy ? 6 : 1)
+
+export const CAT_GEAR: Record<CatGear, { name: string; icon: string; price: number; desc: string }> = {
+  catbed: { name: 'Лежанка для котика', icon: '🛏️', price: 60, desc: 'Своє м\'яке місце: котики сплять у ній, а не лише на дивані' },
+  post: { name: 'Дряпалка', icon: '🪵', price: 90, desc: 'Без неї котики деруть диван, крісло й ліжко' },
+  mouse: { name: 'Іграшкова мишка', icon: '🐭', price: 25, desc: 'Котик ганяє її лапкою по підлозі — весело' },
+  yarn: { name: 'Клубок', icon: '🧶', price: 20, desc: 'Котиться від лапки — котик за ним' },
+  bell: { name: 'М\'ячик з дзвіночком', icon: '🔔', price: 30, desc: 'Дзеленчить, коли котиться' },
+  fish: { name: 'Рибка з м\'ятою', icon: '🐟', price: 35, desc: 'Пахне котячою м\'ятою: її обіймають і гризуть' },
+}
+
+/** куди ставимо нову річ, поки її не переставили */
+export const GEAR_SPOT: Record<CatGear, { x: number; z: number }> = {
+  catbed: { x: -14, z: 19 },
+  post: { x: 18, z: 25 },
+  mouse: { x: 10, z: 14 },
+  yarn: { x: 48, z: 12 },
+  bell: { x: 30, z: 6 },
+  fish: { x: 60, z: 8 },
+}

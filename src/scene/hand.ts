@@ -126,13 +126,23 @@ export class Hand {
       case 'food':
         if (food) this.prop.add(at(foodMesh(food), 0, -0.55, -0.75))
         break
-      case 'scoop':
+      case 'scoop': {
         this.prop.add(
           at(cyl(0x495057, 0.06, 0.06, 1.0).rotateX(Math.PI / 2), 0, -0.2, -0.5),
           at(box(0x20c997, 0.75, 0.08, 0.65), 0, -0.35, -1.25),
           at(box(0x20c997, 0.75, 0.25, 0.08), 0, -0.25, -0.95),
         )
+        // що назбирано: грудочки на лопатці
+        this.bits = []
+        for (let i = 0; i < 8; i++) {
+          const b = at(ball(i % 3 ? 0x6b4226 : 0x8d8566, 0.11, 1, 0.8, 1), ((i % 4) - 1.5) * 0.15, -0.24 + Math.floor(i / 4) * 0.07, -1.15 - (i % 2) * 0.17)
+          b.visible = false
+          this.bits.push(b)
+          this.prop.add(b)
+        }
+        this.scoopFill(this.fill)
         break
+      }
       case 'water':
         this.prop.add(
           at(cyl(0x74c0fc, 0.38, 0.32, 0.8), 0, -0.25, -0.75),
@@ -164,6 +174,16 @@ export class Hand {
         )
         break
     }
+  }
+
+  private bits: THREE.Object3D[] = []
+  private fill = 0
+
+  /** скільки в совку: 0…1 */
+  scoopFill(k: number) {
+    this.fill = k
+    const n = k > 0 ? Math.max(1, Math.round(k * this.bits.length)) : 0
+    this.bits.forEach((b, i) => { b.visible = i < n })
   }
 
   /** target — точка в сцені під курсором */

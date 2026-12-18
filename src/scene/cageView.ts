@@ -1,7 +1,8 @@
 // Одна клітка на своєму столі: стіл, піддон, підстилка, прути, обладнання
 import * as THREE from 'three'
 import type { Level, Place, Ramp } from '../brain'
-import { CAGE_STYLES, cageDims, SLOT_STEP, spots, TABLE_STYLES, TIER_Y, type Dims, type Spots } from '../config'
+import { CAGE_STYLES, cageDims, SLOT_STEP, spots, TABLE_STYLES, TIER_Y, type Dims, type PlaceId, type Placement, type Spots } from '../config'
+import { resolve, type Area } from '../layout'
 import type { Cage } from '../state'
 import { Equipment } from './items'
 import { at, box, cyl, mat } from './prims'
@@ -21,7 +22,12 @@ export class CageView implements Place {
   poops = new THREE.Group()
   eq = new Equipment()
   dims!: Dims
+  /** де обладнання: з урахуванням того, куди його переставили (з поверхом) */
   spots!: Spots
+  /** звичні місця обладнання для такого розміру клітки */
+  private baseSpots!: Spots
+  /** де стоїть кожен предмет */
+  place: Partial<Record<PlaceId, Placement>> = {}
   floor!: THREE.Mesh
   /** стіл, лоток і ґрати — тверді для руки */
   shell = new THREE.Group()
@@ -42,11 +48,27 @@ export class CageView implements Place {
       this.size = this.cage.size
       this.tiers = this.cage.tiers
       this.dims = cageDims(this.size, !!this.tiers)
-      this.spots = spots(this.dims)
+      this.baseSpots = spots(this.dims)
       this.layout()
       this.build()
     }
-    this.eq.sync(this.cage, this.spots, this.dims.halfW, this.houseScale)
+    this.place = resolve(this.area, this.cage)
+    const sp = { ...this.baseSpots } as Record<string, Spots[keyof Spots]>
+    for (const [id, p] of Object.entries(this.place)) if (id in sp) sp[id] = { x: p.x, z: p.z, lvl: p.lvl, rot: p.rot }
+    this.spots = sp as Spots
+    this.eq.sync(this.cage, this.place, this.baseSpots, this.dims.halfW, this.houseScale, { levelY: TIER_Y })
+  }
+
+  /** куди тут можна ставити предмети */
+  get area(): Area {
+    const S = this.baseSpots
+    const bottle = this.cage.owned.includes('bottle')
+    return {
+      levels: this.levels, ramps: this.ramps, spots: S,
+      // з пляшечкою миски з водою немає, а сама пляшечка висить на стінці
+      builtins: bottle ? ['food'] : ['food', 'water'],
+      fixed: bottle ? [{ x: -this.dims.halfW + 0.6, z: S.water.z, r: 0.6, lvl: 0 }] : [],
+    }
   }
 
   get boxes() {

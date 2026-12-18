@@ -1,4 +1,7 @@
-import { ADULT_AGE, INGREDIENTS, SPECIES, type FoodId, type ItemId, type Species } from './config'
+import { ADULT_AGE, INGREDIENTS, SPECIES, type FoodId, type ItemId, type PlaceId, type Placement, type Species } from './config'
+import { APP_VERSION } from './release'
+import { makeCat, randomToy, type CatGear, type CatSex, type CatToy } from './cats'
+import type { DecorItem } from './decor'
 import { emptyGoals, type Goals } from './goals'
 import { rollLook, seeded, type Look } from './look'
 
@@ -54,6 +57,8 @@ export interface Pet {
   parents?: [number, number]
   /** гуляє по квартирі (cage — клітка, куди повертатися) */
   roam?: boolean
+  /** скільки разів спробували взяти на руки без довіри (зі спроби в спробу звикає) */
+  grabTries?: number
 }
 
 export interface Cage {
@@ -67,7 +72,10 @@ export interface Cage {
   style: number
   table: number
   owned: ItemId[]
-  poops: { x: number; z: number }[]
+  /** куди гравець переставив предмети; без запису — на звичному місці */
+  place?: Partial<Record<PlaceId, Placement>>
+  /** y — на меблях у квартирі (диван, ліжко); без y — на підлозі */
+  poops: { x: number; z: number; y?: number }[]
   dirt: number
   water: number
   hay: number
@@ -75,13 +83,25 @@ export interface Cage {
 
 /** домашній котик: живе на волі, має свої миски */
 export interface Cat {
+  id: number
   name: string
+  sex: CatSex
   seed: number
-  /** заповненість мисок 0…100 */
-  bowl: number
-  water: number
+  /** вік, ігрові секунди (кошеня — до CAT_ADULT) */
+  age: number
   stats: { satiety: number; hydration: number; energy: number; fun: number }
+  /** вагітна кішка */
+  pregnancy?: { t: number; dur: number; father: number }
+  /** відпочинок після пологів, с */
+  rest?: number
+  /** мама кошеняти */
+  mom?: number
+  /** улюблена іграшка: її котик обирає частіше й грається довше */
+  fav?: CatToy
 }
+
+/** старе збереження: один котик зі своїми мисками */
+interface LegacyCat { name: string; seed: number; bowl: number; water: number; stats: Cat['stats'] }
 
 export interface Save {
   v: 2
@@ -97,20 +117,24 @@ export interface Save {
   selected: number
   lastSeen: number
   goals: Goals
-  cat: Cat
+  /** котики квартири: їх купують у магазині, а пара різної статі заводить кошенят */
+  cats: Cat[]
+  /** старе збереження (лише для міграції) */
+  cat?: LegacyCat
+  /** спільні котячі миски: заповненість 0…100 */
+  catBowls: { bowl: number; water: number }
+  /** речі для котиків, які треба поставити в квартиру (подарунок старим збереженням) */
+  giftGear?: CatGear[]
+  /** підлога квартири як «клітка»: предмети, які винесли з кліток, і какульки з вигулу */
+  room?: Cage
+  /** що назбирано в совок: какульки й залишки їжі — до смітника */
+  scoop?: { poops: number; food: FoodId[] }
+  /** посуд і книжки на меблях квартири (їх переставляють, а котик скидає); порожньо — ще не розставлено */
+  decor?: DecorItem[]
   /** налаштування гравця */
   settings?: { free?: boolean }
-}
-
-export function makeCat(rnd: () => number = Math.random): Cat {
-  const names = ['Мурчик', 'Барсик', 'Рижик', 'Пухнастик', 'Масік', 'Котофей']
-  return {
-    name: names[Math.floor(rnd() * names.length)],
-    seed: Math.floor(rnd() * 1e9),
-    bowl: 80,
-    water: 100,
-    stats: { satiety: 70, hydration: 80, energy: 80, fun: 60 },
-  }
+  /** версія гри, яка востаннє зберігала гру */
+  ver?: string
 }
 
 const KEY = 'tamagochi_io.save'
@@ -155,6 +179,16 @@ export function makeCage(s: Save, slot: number, style = slot % 5, table = slot %
   return { id: s.nextId++, slot, size: 0, tiers, style, table, owned: [], poops: [], dirt: 5, water: 100, hay: 100 }
 }
 
+/** скільки вміщає совок */
+export const SCOOP_CAP = 10
+
+export const scoopLoad = (s: Save) => (s.scoop ? s.scoop.poops + s.scoop.food.length : 0)
+
+/** підлога квартири: свій «піддон» для предметів і какульок */
+export function makeRoom(): Cage {
+  return { id: -1, slot: -1, size: 0, tiers: 0, style: 0, table: 0, owned: [], place: {}, poops: [], dirt: 0, water: 0, hay: 0 }
+}
+
 export function newGame(
   species: Species, name: string, rnd: () => number = Math.random, look?: Look, sex?: Sex,
 ): Save {
@@ -171,7 +205,11 @@ export function newGame(
     selected: 0,
     lastSeen: Date.now(),
     goals: emptyGoals(),
-    cat: makeCat(rnd),
+    // котика ще нема: його купують у магазині
+    cats: [],
+    catBowls: { bowl: 0, water: 0 },
+    room: makeRoom(),
+    scoop: { poops: 0, food: [] },
   }
   // хом'якам і шиншилам одразу — багатоповерхова клітка з драбинками
   const cage = makeCage(s, 0, 0, 0, SPECIES[species].climber ? 1 : 0)
@@ -244,7 +282,8 @@ export function fromV1(o: SaveV1): Save {
     selected: 2,
     lastSeen: o.lastSeen,
     goals: Object.assign(emptyGoals(), o.goals),
-    cat: makeCat(seeded(o.seed)),
+    cats: [],
+    catBowls: { bowl: 0, water: 0 },
   }
 }
 
@@ -264,7 +303,18 @@ export function migrate(raw: Save | SaveV1): Save {
     p.look ??= rollLook(p.species, seeded(p.seed))
   }
   for (const c of s.cages) c.tiers ??= 0
-  s.cat ??= makeCat(seeded(s.seed))
+  // колись котик жив у квартирі одразу, з лежанкою: він лишається, лежанка — теж
+  if (!s.cats) {
+    const old = s.cat
+    s.cats = old ? [makeCat(s.nextId++, seeded(old.seed), 'm', { name: old.name, seed: old.seed, stats: old.stats })] : []
+    s.catBowls = { bowl: old?.bowl ?? 0, water: old?.water ?? 0 }
+    if (old) s.giftGear = ['catbed']
+    delete s.cat
+  }
+  s.catBowls ??= { bowl: 0, water: 0 }
+  for (const c of s.cats) c.fav ??= randomToy(seeded(c.seed))
+  s.room ??= makeRoom()
+  s.scoop ??= { poops: 0, food: [] }
   s.settings ??= {}
   if (!s.pets.some((p) => p.id === s.selected)) s.selected = s.pets[0]?.id ?? 0
   return s
@@ -283,6 +333,7 @@ export function load(): Save | null {
 
 export function persist(s: Save) {
   s.lastSeen = Date.now()
+  s.ver = APP_VERSION
   try {
     localStorage.setItem(KEY, JSON.stringify(s))
   } catch {

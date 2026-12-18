@@ -1,13 +1,42 @@
 // Квартира: вітальня з клітками, кухня, спальня. Меблі, стіни з дверима — і місце для вигулу.
 // Координати всередині root: x, z — як у світі, y = 0 — підлога (FLOOR_Y у світі)
 import * as THREE from 'three'
-import { inRect, type Level, type Place, type Rect, type Zone } from '../brain'
-import { spots, cageDims } from '../config'
-import type { Cage } from '../state'
-import type { Obstacle } from './items'
+import { inRect, type Level, type Place, type Ramp, type Rect, type Zone } from '../brain'
+import { spots, cageDims, type PlaceId, type Placement, type Spots } from '../config'
+import { resolve, type Area } from '../layout'
+import { DECOR, fallPath, type DecorItem, type DecorKind, type Surfaces } from '../decor'
+import { makeRoom, type Cage } from '../state'
+import { Equipment, type Obstacle } from './items'
 import { at, ball, box, cyl, mat } from './prims'
 
 export const FLOOR_Y = -9
+
+/** на меблі до такої висоти кролик і шиншила застрибують (і зістрибують); вище — лише посадити рукою */
+export const LOW_PERCH = 4.5
+/** м'які меблі: хом'як видирається по оббивці */
+export const UPHOLSTERED = ['диван', 'крісло', 'ліжко']
+
+/** закутки на меблях, куди дістається лише хом'як (видирається по оббивці): підлокітники, спинки, подушки.
+ * from — звідки лізти: з підлоги (без lvl) чи з сидіння / ліжка (назва меблів) */
+interface Nook { name: string; top: Rect; y: number; ways: { lo: { x: number; z: number; on?: string }; hi: { x: number; z: number } }[] }
+const NOOKS: Nook[] = [
+  { name: 'підлокітник дивана', y: 5.0, top: { minX: 22.15, maxX: 23.85, minZ: 18.2, maxZ: 23.4 },
+    ways: [{ lo: { x: 21.0, z: 20.5 }, hi: { x: 22.8, z: 20.5 } }, { lo: { x: 24.8, z: 20.5, on: 'диван' }, hi: { x: 23.4, z: 20.5 } }] },
+  { name: 'підлокітник дивана', y: 5.0, top: { minX: 42.15, maxX: 43.85, minZ: 18.2, maxZ: 23.4 },
+    ways: [{ lo: { x: 45.0, z: 20.5 }, hi: { x: 43.2, z: 20.5 } }, { lo: { x: 41.2, z: 20.5, on: 'диван' }, hi: { x: 42.6, z: 20.5 } }] },
+  { name: 'спинка дивана', y: 6.7, top: { minX: 24, maxX: 42, minZ: 23.6, maxZ: 25.4 },
+    ways: [{ lo: { x: 33, z: 22.6, on: 'диван' }, hi: { x: 33, z: 24.2 } }] },
+  { name: 'підлокітник крісла', y: 4.8, top: { minX: 52.1, maxX: 53.5, minZ: 16.2, maxZ: 22 },
+    ways: [{ lo: { x: 51.0, z: 19 }, hi: { x: 52.6, z: 19 } }, { lo: { x: 54.4, z: 19, on: 'крісло' }, hi: { x: 53.1, z: 19 } }] },
+  { name: 'підлокітник крісла', y: 4.8, top: { minX: 58.5, maxX: 59.9, minZ: 16.2, maxZ: 22 },
+    ways: [{ lo: { x: 61.0, z: 19 }, hi: { x: 59.4, z: 19 } }, { lo: { x: 57.6, z: 19, on: 'крісло' }, hi: { x: 58.9, z: 19 } }] },
+  { name: 'спинка крісла', y: 6.2, top: { minX: 53.6, maxX: 58.4, minZ: 22.3, maxZ: 23.9 },
+    ways: [{ lo: { x: 56, z: 21.4, on: 'крісло' }, hi: { x: 56, z: 23 } }] },
+  { name: 'подушка', y: 7.3, top: { minX: 108.1, maxX: 111.7, minZ: 34, maxZ: 39.6 },
+    ways: [{ lo: { x: 107.2, z: 36.8, on: 'ліжко' }, hi: { x: 108.7, z: 36.8 } }] },
+  { name: 'подушка', y: 7.3, top: { minX: 108.1, maxX: 111.7, minZ: 42.4, maxZ: 48 },
+    ways: [{ lo: { x: 107.2, z: 45.2, on: 'ліжко' }, hi: { x: 108.7, z: 45.2 } }] },
+]
 
 /** межі кімнат */
 export const ROOMS = {
@@ -23,7 +52,8 @@ const T = 0.4
 /** миски котика на кухні */
 export const CAT_BOWL = { x: 30, z: 52.5 }
 export const CAT_WATER = { x: 34, z: 52.5 }
-export const CAT_BED = { x: -14, z: 19 }
+/** смітник: у кутку вітальні, поруч із клітками — туди висипають совок */
+export const TRASH = { x: -20.5, z: -8.5 }
 
 /** куди котик може застрибнути: з точки на підлозі — на поверхню на висоті y */
 export interface Perch {
@@ -77,10 +107,17 @@ export class Apartment implements Place {
   /** тваринки на вигулі, їжа на підлозі */
   inner = new THREE.Group()
   poops = new THREE.Group()
-  cage: Cage = { id: -1, slot: -1, size: 0, tiers: 0, style: 0, table: 0, owned: [], poops: [], dirt: 0, water: 0, hay: 0 }
-  spots = spots(cageDims(0))
+  /** підлога квартири як «клітка»: предмети, винесені з кліток (підміняється збереженням) */
+  cage: Cage = makeRoom()
+  spots: Spots = spots(cageDims(0))
+  private baseSpots = spots(cageDims(0))
+  /** предмети на підлозі */
+  items = new Equipment()
+  place: Partial<Record<PlaceId, Placement>> = {}
+  /** стіни й меблі без предметів на підлозі */
+  private baseBoxes: Rect[] = []
   levels: Level[] = [{ y: 0, minX: -23.4, maxX: 113.4, minZ: -11.4, maxZ: 55.4 }]
-  ramps = []
+  ramps: Ramp[] = []
   boxes: Rect[] = []
   zones: Zone[] = []
   pois: Place['pois'] = []
@@ -88,6 +125,8 @@ export class Apartment implements Place {
     obstacles: [], drinker: new THREE.Group(), update() {},
   }
   perches: Perch[] = []
+  /** назва кожного поверху квартири (0 — підлога) */
+  levelNames: string[] = []
   private cagePerches: Perch[] = []
   plants: Plant[] = []
   scratchSpots: ScratchSpot[] = []
@@ -98,10 +137,11 @@ export class Apartment implements Place {
 
   constructor() {
     this.root.position.y = FLOOR_Y
-    this.root.add(this.inner, this.poops)
+    this.root.add(this.inner, this.poops, this.items.root, this.decorRoot)
     this.buildFloors()
     this.buildWalls()
     this.buildLiving()
+    this.buildTrash()
     this.buildKitchen()
     this.buildBedroom()
     const { living: L, kitchen: K, bedroom: B } = ROOMS
@@ -120,6 +160,57 @@ export class Apartment implements Place {
       ] },
     ]
     this.eq.obstacles = this.furnitureObs
+    // верхні поверхні меблів (диван, ліжко, столи) — поверхи квартири: туди можна посадити тваринку
+    this.levels = [this.levels[0], ...this.perches.map((p) => ({ y: p.y, ...p.top })), ...NOOKS.map((n) => ({ y: n.y, ...n.top }))]
+    this.levelNames = ['підлога', ...this.perches.map((p) => p.name), ...NOOKS.map((n) => n.name)]
+    // самі тваринки потрапляють нагору так: стрибуни — на низькі меблі, хом'як — по м'якій оббивці
+    this.ramps = this.perches.flatMap((p, i) => {
+      const hi = edgeOf(p.top, p.from, 0.6)
+      const ends = { lo: { x: p.from.x, z: p.from.z, lvl: 0 }, hi: { x: hi.x, z: hi.z, lvl: i + 1 } }
+      const out: Ramp[] = []
+      if (p.y <= LOW_PERCH) out.push({ ...ends, kind: 'jump' })
+      if (UPHOLSTERED.includes(p.name)) out.push({ ...ends, kind: 'climb' })
+      return out
+    })
+    // на підлокітники, спинки й подушки — лише видертися по оббивці
+    NOOKS.forEach((n, i) => {
+      const lvl = 1 + this.perches.length + i
+      for (const w of n.ways) {
+        const from = w.lo.on ? 1 + this.perches.findIndex((p) => p.name === w.lo.on) : 0
+        this.ramps.push({ lo: { x: w.lo.x, z: w.lo.z, lvl: from }, hi: { x: w.hi.x, z: w.hi.z, lvl }, kind: 'climb' })
+      }
+    })
+    this.baseBoxes = this.boxes
+  }
+
+  /** перебудувати предмети на підлозі: після перенесення чи завантаження */
+  syncItems() {
+    this.place = resolve(this.area, this.cage)
+    const sp = { ...this.baseSpots } as Record<string, Spots[keyof Spots]>
+    for (const [id, p] of Object.entries(this.place)) if (id in sp) sp[id] = { x: p.x, z: p.z, lvl: p.lvl, rot: p.rot }
+    this.spots = sp as Spots
+    this.items.sync(this.cage, this.place, this.baseSpots, 0, 1, { builtins: false, levelY: this.levels.map((L) => L.y) })
+    // нова перешкода — новий масив: сітка маршрутів сама перебудується
+    this.eq.obstacles = [...this.furnitureObs, ...this.legsObs, ...this.items.obstacles]
+    this.eq.wheelRotor = this.items.wheelRotor
+    this.boxes = [...this.baseBoxes, ...this.items.boxes]
+  }
+
+  /** куди на підлозі можна поставити предмет: не в меблі, не в двері, не до мисок котика */
+  get area(): Area {
+    const solidObs = [...this.furnitureObs, ...this.legsObs]
+    const doors = this.zones.flatMap((z) => z.doors)
+    const cat = [CAT_BOWL, CAT_WATER]
+    return {
+      levels: this.levels, ramps: [], spots: this.baseSpots, builtins: [], fixed: [], roam: true,
+      // на меблях заважає лише край поверхні (його перевіряє сам layout)
+      blocked: (x, z, r, lvl) => lvl === 0 && (
+        this.baseBoxes.some((b) => inRect(b, x, z, r * 0.8)) ||
+        solidObs.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + r * 0.8) ||
+        this.levels.slice(1).some((L) => inRect(L, x, z, r * 0.5)) ||
+        doors.some((d) => Math.hypot(d.x - x, d.z - z) < r + 1.5) ||
+        cat.some((c) => Math.hypot(c.x - x, c.z - z) < r + 1.5)),
+    }
   }
 
   /** ніжки столів під клітками — перешкоди для тих, хто гуляє */
@@ -131,7 +222,7 @@ export class Apartment implements Place {
         this.legsObs.push({ x: c.x + sx * (tw / 2 - 0.8), z: sz * (td / 2 - 0.8), r: 0.5 })
       }
     }
-    this.eq.obstacles = [...this.furnitureObs, ...this.legsObs]
+    this.eq.obstacles = [...this.furnitureObs, ...this.legsObs, ...this.items.obstacles]
     // котик застрибує на стіл і сидить поруч із кліткою — лише дивиться
     this.cagePerches = []
     for (const c of list) {
@@ -204,7 +295,123 @@ export class Apartment implements Place {
   }
 
   /** анімація вазонів, що падають */
+  // ---- посуд і книжки на меблях
+  /** що де стоїть (той самий масив, що й у збереженні) */
+  decor: DecorItem[] = []
+  decorRoot = new THREE.Group()
+  private decorMeshes = new Map<number, THREE.Object3D>()
+  private falls = new Map<number, { t: number; from: THREE.Vector3; edge: { x: number; z: number }; land: { x: number; z: number; lvl: number } }>()
+  /** щось упало чи переставили — зберегти */
+  onDecorChange?: () => void
+
+  get surfaces(): Surfaces {
+    return { levels: this.levels, names: this.levelNames }
+  }
+
+  setDecor(list: DecorItem[]) {
+    this.decor = list
+    this.decorRoot.clear()
+    this.decorMeshes.clear()
+    this.falls.clear()
+    for (const d of list) {
+      // поверхні могли змінитися: те, що опинилося поза своєю, — на підлогу
+      if (!this.levels[d.lvl] || !inRect(this.levels[d.lvl], d.x, d.z)) d.lvl = 0
+      const m = decorMesh(d.kind)
+      m.userData.decor = d.id
+      m.userData.item = 'decor'
+      this.decorRoot.add(m)
+      this.decorMeshes.set(d.id, m)
+      this.placeDecor(d)
+    }
+  }
+
+  /** поставити меш туди, де предмет стоїть (лежить) */
+  placeDecor(d: DecorItem) {
+    const m = this.decorMeshes.get(d.id)
+    if (!m) return
+    const r = DECOR[d.kind].r
+    const lying = d.down && (d.kind === 'cup' || d.kind === 'glass')
+    m.position.set(d.x, this.levels[d.lvl].y + (lying ? r * 0.8 : 0), d.z)
+    m.rotation.set(0, ((d.rot ?? 0) * Math.PI) / 2, lying ? Math.PI / 2 : 0)
+  }
+
+  /** додати річ (купили лежанку, дряпалку, іграшку) */
+  addDecor(d: DecorItem) {
+    this.decor.push(d)
+    this.setDecor(this.decor)
+  }
+
+  /** котик штовхнув іграшку: котиться по підлозі, поки не вперлась у меблі */
+  nudgeDecor(id: number, dx: number, dz: number, free: (x: number, z: number) => boolean) {
+    const d = this.decor.find((q) => q.id === id)
+    if (!d || d.lvl !== 0) return
+    const n = Math.ceil(Math.hypot(dx, dz) / 0.25)
+    for (let i = 0; i < n; i++) {
+      const x = d.x + dx / n, z = d.z + dz / n
+      if (!free(x, z) || !inRect(this.levels[0], x, z, 0.6)) break
+      d.x = x; d.z = z
+    }
+    d.rot = ((d.rot ?? 0) + 1) % 4
+    this.placeDecor(d)
+    this.rolling.set(id, 0.5)
+  }
+  /** іграшка, що котиться: крутиться ще пів секунди */
+  private rolling = new Map<number, number>()
+
+  /** чи падає зараз */
+  falling(id: number) {
+    return this.falls.has(id)
+  }
+
+  /** котик штовхнув: ковзає до краю й летить униз */
+  knockDecor(id: number, dx: number, dz: number) {
+    const d = this.decor.find((q) => q.id === id)
+    const m = this.decorMeshes.get(id)
+    if (!d || !m || this.falls.has(id)) return
+    const path = fallPath(this.surfaces, d, dx, dz)
+    this.falls.set(id, { t: 0, from: m.position.clone(), edge: path.edge, land: path.land })
+  }
+
+  private tickFalls(dt: number) {
+    for (const [id, f] of this.falls) {
+      const d = this.decor.find((q) => q.id === id)
+      const m = this.decorMeshes.get(id)
+      if (!d || !m) { this.falls.delete(id); continue }
+      f.t += dt
+      const SLIDE = 0.3, DROP = 0.45
+      if (f.t < SLIDE) {
+        const k = f.t / SLIDE
+        m.position.set(THREE.MathUtils.lerp(f.from.x, f.edge.x, k), f.from.y, THREE.MathUtils.lerp(f.from.z, f.edge.z, k))
+      } else if (f.t < SLIDE + DROP) {
+        // летить дугою й перекидається
+        const k = (f.t - SLIDE) / DROP
+        const y1 = this.levels[f.land.lvl].y
+        m.position.set(
+          THREE.MathUtils.lerp(f.edge.x, f.land.x, k), THREE.MathUtils.lerp(f.from.y, y1, k * k) + Math.sin(k * Math.PI) * 0.4,
+          THREE.MathUtils.lerp(f.edge.z, f.land.z, k),
+        )
+        m.rotation.z = k * Math.PI * 1.5
+      } else {
+        this.falls.delete(id)
+        Object.assign(d, { x: f.land.x, z: f.land.z, lvl: f.land.lvl, down: true })
+        this.placeDecor(d)
+        this.onDecorChange?.()
+      }
+    }
+  }
+
   tick(dt: number) {
+    this.tickFalls(dt)
+    for (const [id, t] of this.rolling) {
+      const m = this.decorMeshes.get(id)
+      if (!m || t <= 0) { this.rolling.delete(id); continue }
+      m.rotation.x += dt * 12
+      this.rolling.set(id, t - dt)
+    }
+    // кришка смітника відкривається, коли висипають совок, і сама закривається
+    this.lidOpen = Math.max(0, this.lidOpen - dt)
+    const want = this.lidOpen > 0 ? -1.2 : 0
+    this.lid.rotation.x += (want - this.lid.rotation.x) * (1 - Math.exp(-10 * dt))
     for (const pl of this.plants) {
       if (!pl.down || pl.k >= 1) continue
       pl.v += 9 * dt
@@ -346,6 +553,32 @@ export class Apartment implements Place {
     }
   }
 
+  /** смітник: відро з педаллю й кришкою на завісі */
+  bin = new THREE.Group()
+  private lid = new THREE.Group()
+  private lidOpen = 0
+
+  private buildTrash() {
+    const body = mat(0x868e96, 0.35)
+    this.bin.add(
+      at(cyl(body, 1.15, 0.95, 3.2), 0, 1.6, 0),
+      at(cyl(mat(0x495057, 0.6), 1.2, 1.2, 0.12), 0, 3.2, 0),
+      at(box(mat(0x343a40, 0.5), 0.8, 0.12, 0.7), 0, 0.15, 1.2),
+    )
+    // кришка повертається навколо заднього краю
+    this.lid.position.set(0, 3.3, -1.15)
+    this.lid.add(at(cyl(mat(0xadb5bd, 0.3), 1.22, 1.22, 0.16), 0, 0, 1.15), at(box(mat(0x495057, 0.5), 0.6, 0.2, 0.25), 0, 0.12, 2.1))
+    this.bin.add(this.lid)
+    this.bin.position.set(TRASH.x, 0, TRASH.z)
+    this.add(this.bin)
+    this.obstacle(TRASH.x, TRASH.z, 1.5)
+  }
+
+  /** висипали совок — кришка відкривається */
+  openBin() {
+    this.lidOpen = 0.9
+  }
+
   private obstacle(x: number, z: number, r: number) {
     this.furnitureObs.push({ x, z, r })
   }
@@ -426,12 +659,6 @@ export class Apartment implements Place {
     this.add(at(cyl(mat(0x495057, 0.4), 1, 1, 0.3), 66, 0.15, 23))
     this.add(at(cyl(new THREE.MeshStandardMaterial({ color: 0xfff3bf, emissive: 0xffe066, emissiveIntensity: 0.4 }), 1.2, 2, 2.2, true), 66, 14.5, 23))
     this.obstacle(66, 23, 1.1)
-    // лежанка котика
-    const bed = new THREE.Group()
-    bed.add(at(new THREE.Mesh(new THREE.TorusGeometry(2, 0.8, 12, 28), mat(0xc2255c, 1)).rotateX(Math.PI / 2), 0, 0.6, 0))
-    bed.add(at(cyl(mat(0xfcc2d7, 1), 2.1, 2.1, 0.4), 0, 0.2, 0))
-    bed.position.set(CAT_BED.x, 0, CAT_BED.z)
-    this.add(bed)
     this.pois.push({ x: 0, z: 12 }, { x: 60, z: 12 }, { x: 90, z: 14 })
   }
 
@@ -484,6 +711,11 @@ export class Apartment implements Place {
       this.legs(x - 1.8, x + 1.8, z - 1.8, z + 1.8, 4.2, 0xb07a44, 0.18)
     }
     this.pois.push({ x: 12, z: 40, hide: true }, { x: 0, z: 46 }, { x: 30, z: 44 })
+    // кухонна стільниця: котик туди застрибує — і там стоїть посуд
+    this.perches.push({
+      name: 'кухонна стільниця', from: { x: -4, z: 48.2 }, top: { minX: -23.6, maxX: 19.8, minZ: 50.4, maxZ: 55.4 },
+      area: { minX: -14, maxX: 10, minZ: 52.2, maxZ: 53.6 }, y: 9.1,
+    })
     // на стіл — одразу на край або через стілець
     const seat = (x: number, z: number) => ({ minX: x - 1.8, maxX: x + 1.8, minZ: z - 1.4, maxZ: z + 1.4 })
     this.perches.push({
@@ -546,6 +778,10 @@ export class Apartment implements Place {
     // тумбочка
     this.add(at(box(mat(0xa9744f, 0.7), 5, 5.5, 4.5), 110.5, 2.75, 53))
     this.solid(108, 113.6, 50.7, 55.6)
+    this.perches.push({
+      name: 'тумбочка', from: { x: 106.2, z: 53 }, top: { minX: 108.2, maxX: 112.8, minZ: 51, maxZ: 55 },
+      area: { minX: 109.8, maxX: 111.2, minZ: 52.6, maxZ: 53.4 }, y: 5.5,
+    })
     // шафа
     const w = new THREE.Group()
     w.add(at(box(mat(0xe9d8c4, 0.6), 18, 20, 5), 0, 10, 0))
@@ -560,4 +796,91 @@ export class Apartment implements Place {
     this.add(rug)
     this.pois.push({ x: 72, z: 40 }, { x: 56, z: 32 })
   }
+}
+
+/** меш дрібнички: центр знизу, на поверхні */
+function decorMesh(kind: DecorKind) {
+  const g = new THREE.Group()
+  switch (kind) {
+    case 'plate': {
+      const m = mat(0xf8f9fa, 0.35)
+      g.add(at(cyl(m, 0.6, 0.45, 0.08), 0, 0.04, 0), at(cyl(mat(0x74c0fc, 0.4), 0.42, 0.42, 0.01), 0, 0.085, 0))
+      break
+    }
+    case 'cup': {
+      const m = mat(0xff8787, 0.4)
+      const handle = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.04, 8, 16), m)
+      handle.position.set(0.3, 0.22, 0)
+      g.add(at(cyl(m, 0.25, 0.2, 0.42), 0, 0.21, 0), at(cyl(mat(0x5c3d2e, 0.3), 0.22, 0.22, 0.01), 0, 0.4, 0), handle)
+      break
+    }
+    case 'glass': {
+      const m = new THREE.MeshStandardMaterial({ color: 0xe7f5ff, roughness: 0.05, transparent: true, opacity: 0.5 })
+      g.add(at(cyl(m, 0.22, 0.18, 0.55), 0, 0.275, 0), at(cyl(new THREE.MeshStandardMaterial({ color: 0x74c0fc, transparent: true, opacity: 0.6 }), 0.19, 0.17, 0.3), 0, 0.16, 0))
+      break
+    }
+    case 'catbed': {
+      g.add(at(new THREE.Mesh(new THREE.TorusGeometry(2, 0.8, 12, 28), mat(0xc2255c, 1)).rotateX(Math.PI / 2), 0, 0.6, 0))
+      g.add(at(cyl(mat(0xfcc2d7, 1), 2.1, 2.1, 0.4), 0, 0.2, 0))
+      break
+    }
+    case 'post': {
+      // стовпчик, обмотаний мотузкою, на підставці, з помпончиком
+      g.add(at(box(mat(0xd6b98c, 0.9), 2.4, 0.3, 2.4), 0, 0.15, 0))
+      g.add(at(cyl(mat(0xc9a66b, 1), 0.45, 0.45, 4.2), 0, 2.4, 0))
+      for (let i = 0; i < 14; i++) g.add(at(new THREE.Mesh(new THREE.TorusGeometry(0.47, 0.05, 6, 16), mat(0xa47e4d, 1)).rotateX(Math.PI / 2), 0, 0.6 + i * 0.28, 0))
+      g.add(at(box(mat(0xd6b98c, 0.9), 1.6, 0.25, 1.6), 0, 4.6, 0))
+      const pom = ball(mat(0xf06595, 1), 0.3)
+      pom.position.set(0.7, 3.9, 0)
+      g.add(pom, at(cyl(mat(0x495057, 1), 0.02, 0.02, 0.8), 0.7, 4.3, 0))
+      break
+    }
+    case 'mouse': {
+      const m = mat(0x868e96, 1)
+      const body = ball(m, 0.3, 0.9, 0.75, 1.4)
+      body.position.y = 0.22
+      const ear = (x: number) => at(cyl(mat(0xffc9c9, 1), 0.1, 0.1, 0.03).rotateX(Math.PI / 2), x, 0.42, 0.22)
+      const tail = at(cyl(mat(0xffc9c9, 1), 0.025, 0.015, 0.7).rotateX(Math.PI / 2.3), 0, 0.12, -0.7)
+      g.add(body, ear(-0.13), ear(0.13), tail)
+      break
+    }
+    case 'yarn': {
+      const y = ball(mat(0xff6b6b, 1), 0.45)
+      y.position.y = 0.45
+      g.add(y)
+      for (let i = 0; i < 3; i++) {
+        const t = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.03, 6, 20), mat(0xe03131, 1))
+        t.position.y = 0.45
+        t.rotation.set(i * 1.1, i * 0.7, 0)
+        g.add(t)
+      }
+      break
+    }
+    case 'bell': {
+      const b = ball(new THREE.MeshStandardMaterial({ color: 0x74c0fc, roughness: 0.3, transparent: true, opacity: 0.75 }), 0.38)
+      b.position.y = 0.38
+      const bell = ball(new THREE.MeshStandardMaterial({ color: 0xfab005, metalness: 0.8, roughness: 0.25 }), 0.14)
+      bell.position.y = 0.38
+      g.add(b, bell)
+      break
+    }
+    case 'fish': {
+      const m = mat(0x51cf66, 1)
+      const body = ball(m, 0.25, 0.8, 0.9, 2.2)
+      body.position.y = 0.25
+      const tail = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.4, 3), mat(0x2f9e44, 1))
+      tail.rotation.x = -Math.PI / 2
+      tail.position.set(0, 0.25, -0.7)
+      const eye = (x: number) => at(ball(mat(0x212529, 0.5), 0.05), x, 0.33, 0.38)
+      g.add(body, tail, eye(-0.14), eye(0.14))
+      break
+    }
+    case 'book': {
+      const cover = [0xe03131, 0x1971c2, 0x2f9e44][Math.floor(Math.random() * 3)]
+      g.add(at(box(mat(cover, 0.7), 0.85, 0.22, 1.15), 0, 0.11, 0), at(box(mat(0xfff9db, 0.9), 0.78, 0.18, 1.1), 0.04, 0.11, 0))
+      break
+    }
+  }
+  g.traverse((o) => { (o as THREE.Mesh).castShadow = true })
+  return g
 }

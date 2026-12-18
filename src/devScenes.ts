@@ -92,28 +92,29 @@ export function devSave(q: URLSearchParams): { s: Save; after?: (g: Game) => voi
       }
       if (q.has('gnaw')) for (const id of [busya.id, bublyk.id]) g.pets.get(id)!.brain.force('gnaw')
       const perchAt = q.get('perch')
-      if (perchAt !== null) {
+      const cat = g.cats()[0]
+      if (perchAt !== null && cat) {
         // котик нагорі: на дивані, ліжку, столі…
         const apt = g.world.apartment
         const p = apt.allPerches()[Number(perchAt)]
-        g.cat.perch = p
-        g.cat.x = (p.area.minX + p.area.maxX) / 2
-        g.cat.z = (p.area.minZ + p.area.maxZ) / 2
-        g.cat.y = p.y
-        g.cat.decide()
-        g.world.controls.target.set(g.cat.x, 0.8, g.cat.z - 4)
-        g.world.camera.position.set(g.cat.x + 6, 10, g.cat.z + 12)
-        g.world.flyTo(g.cat.x, g.cat.z - 4)
+        cat.perch = p
+        cat.x = (p.area.minX + p.area.maxX) / 2
+        cat.z = (p.area.minZ + p.area.maxZ) / 2
+        cat.y = p.y
+        cat.decide()
+        g.world.controls.target.set(cat.x, 0.8, cat.z - 4)
+        g.world.camera.position.set(cat.x + 6, 10, cat.z + 12)
+        g.world.flyTo(cat.x, cat.z - 4)
       }
       if (roam) {
         g.pets.get(zayka.id)!.brain.x = 74
         g.pets.get(zayka.id)!.brain.z = 12
         g.pets.get(bublyk.id)!.brain.x = 80
         g.pets.get(bublyk.id)!.brain.z = 11
-        g.cat.x = 77
-        g.cat.z = 16
-        g.cat.playCd = 0
-        g.cat.decide()
+        cat.x = 77
+        cat.z = 16
+        cat.playCd = 0
+        cat.decide()
         s.selected = zayka.id
         g.world.controls.target.set(77, 0.8, 8)
         g.world.camera.position.set(77, 12, 26)

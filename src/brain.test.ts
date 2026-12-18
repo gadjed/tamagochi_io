@@ -1,14 +1,23 @@
 // Тривала симуляція ШІ без рендеру: клітки з поверхами, вигул квартирою, котик
 import { describe, expect, it } from 'vitest'
+import * as THREE from 'three'
 import { Brain, inRect, zoneOf, type FoodDrop, type HandInfo, type Place } from './brain'
 import { CatBrain, CAT_GENTLE_DIST } from './cat'
 import type { Species } from './config'
 import { seeded } from './look'
-import { Apartment } from './scene/apartment'
+import { Apartment, LOW_PERCH, UPHOLSTERED } from './scene/apartment'
 import { CageView } from './scene/cageView'
+import { autoPlace, moveItem, placeBlocker } from './layout'
 import { overcrowd, tickCage, tickNeeds } from './sim'
 import { meet, relKey, type Meeting } from './social'
-import { cageBlocker, makeCage, makePet, newGame, type Save } from './state'
+import { cageBlocker, makeCage, makePet, makeRoom, newGame, type Save } from './state'
+import { makeCat } from './cats'
+
+/** у новій грі котика нема — у тестах беремо одного */
+function catOf(s: Save) {
+  if (!s.cats.length) s.cats.push(makeCat(s.nextId++, Math.random, 'm'))
+  return s.cats[0]
+}
 
 const idleHand: HandInfo = {
   x: 1e4, z: 1e4, speed: 0, inside: false, tool: 'hand', food: null, pressed: false, overPet: false, grab: false,
@@ -25,7 +34,8 @@ function brainsFor(s: Save, place: Place, ids: number[], meetings?: Record<Meeti
   const foods: FoodDrop[] = []
   const brains: Brain[] = []
   const hooks = {
-    ate() {}, takeFood() {}, poop() {}, say() {},
+    ate() {}, poop() {}, say() {},
+    takeFood(_b: Brain, drop: FoodDrop) { foods.splice(foods.indexOf(drop), 1) },
     meet(a: Brain, b: Brain) {
       const what = meet(s, a.p, b.p, place.roam ? 0 : overcrowd(s, place.cage))
       if (meetings) meetings[what]++
@@ -40,7 +50,7 @@ function brainsFor(s: Save, place: Place, ids: number[], meetings?: Record<Meeti
       crowd: () => (place.roam ? 0 : overcrowd(s, place.cage)),
     }, hooks))
   }
-  return brains
+  return Object.assign(brains, { foods })
 }
 
 function tick(place: Place, brains: Brain[], dt: number) {
@@ -54,7 +64,7 @@ function tick(place: Place, brains: Brain[], dt: number) {
 }
 
 describe('ШІ кількох тваринок', () => {
-  it("багатоповерхова клітка: хом'яки лазять драбинками, не виходять за поверхи, зустрічаються", () => withRandom(3, () => {
+  it("багатоповерхова клітка: хом'яки лазять драбинками, не виходять за поверхи, зустрічаються", () => withRandom(4, () => {
     const s = newGame('hamster', 'А', Math.random, undefined, 'f')
     const cage = s.cages[0]
     expect(cage.tiers).toBe(1)
@@ -119,7 +129,8 @@ describe('ШІ кількох тваринок', () => {
       tick(apt, brains, 0.05)
       for (const b of brains) {
         expect(inRect(apt.levels[0], b.x, b.z, 1e-6)).toBe(true)
-        for (const w of apt.boxes) expect(inRect(w, b.x, b.z, -0.05)).toBe(false)
+        // на меблях (диван, крісло) — законно над їхнім контуром; на підлозі — ніколи всередині
+        if (b.lvl === 0 && !b.climbing) for (const w of apt.boxes) expect(inRect(w, b.x, b.z, -0.05)).toBe(false)
         rooms.add(zoneOf(apt, b.x, b.z))
       }
     }
@@ -128,16 +139,42 @@ describe('ШІ кількох тваринок', () => {
     expect(brains.every((b) => b.roamT > 1000)).toBe(true)
   }))
 
-  it('котик лише грається: завжди тримає відстань, їсть зі своєї миски', () => withRandom(11, () => {
+  it('вигул: тваринки обходять меблі маршрутом, а не впираються в них', () => withRandom(7, () => {
+    const s = newGame('rabbit', 'К', Math.random, undefined, 'f')
+    s.pets.push(makePet(s, 'hamster', 'Х', Math.random, { sex: 'm', cage: s.cages[0].id }))
+    const apt = new Apartment()
+    apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+    for (const p of s.pets) p.roam = true
+    const brains = brainsFor(s, apt, s.pets.map((p) => p.id))
+    brains[0].x = 10; brains[0].z = 12
+    brains[1].x = 60; brains[1].z = 14
+    let moving = 0, blocked = 0
+    for (let i = 0; i < 24000; i++) {
+      const before = brains.map((b) => ({ x: b.x, z: b.z, go: b.act.phase === 'go', far: Math.hypot(b.act.tx - b.x, b.act.tz - b.z) > 1.5 }))
+      tick(apt, brains, 0.05)
+      brains.forEach((b, k) => {
+        const o = before[k]
+        if (!o.go || !o.far || b.speed <= 0) return
+        moving++
+        // хоче йти, а майже не зрушила — уперлася
+        if (Math.hypot(b.x - o.x, b.z - o.z) < 0.3 * b.speed * 0.05) blocked++
+      })
+    }
+    expect(moving).toBeGreaterThan(10000)
+    // без маршруту було ~1% кадрів «в упор»; з маршрутом — поодинокі
+    expect(blocked / moving).toBeLessThan(0.002)
+  }))
+
+  it('котик лише грається: завжди тримає відстань, їсть зі своєї миски', () => withRandom(17, () => {
     const s = newGame('hamster', 'К', Math.random, undefined, 'f')
     for (const sp of ['guinea', 'rabbit'] as Species[]) s.pets.push(makePet(s, sp, sp, Math.random, { cage: s.cages[0].id }))
     const apt = new Apartment()
     for (const p of s.pets) p.roam = true
     const brains = brainsFor(s, apt, s.pets.map((p) => p.id))
     brains.forEach((b, i) => { b.x = 20 + i * 6; b.z = 12 })
-    s.cat.stats.satiety = 40
-    s.cat.bowl = 100
-    const cat = new CatBrain(s.cat, { place: apt, roamers: () => brains, cages: () => [{ x: 0, front: 7.6 }] })
+    catOf(s).stats.satiety = 40
+    s.catBowls.bowl = 100
+    const cat = new CatBrain(catOf(s), { bowls: s.catBowls, place: apt, roamers: () => brains, cages: () => [{ x: 0, front: 7.6 }] })
     cat.x = 30
     cat.z = 16
     let played = 0
@@ -147,12 +184,13 @@ describe('ШІ кількох тваринок', () => {
       cat.update(0.05, { x: 1e4, z: 1e4, speed: 0, inRoom: false, tool: 'hand', pressed: false, overCat: false })
       for (const b of brains) {
         // на підлозі — не ближче лагідної відстані (нагорі, на меблях, він тваринкам не заважає)
-        expect(Math.hypot(cat.x - b.x, cat.y, cat.z - b.z)).toBeGreaterThanOrEqual(CAT_GENTLE_DIST * 0.8 - 1e-6)
+        if (b.act.kind === 'held') continue
+        expect(Math.hypot(cat.x - b.x, cat.y - b.base - b.y, cat.z - b.z)).toBeGreaterThanOrEqual(CAT_GENTLE_DIST * 0.8 - 1e-6)
       }
       if (cat.kind === 'play' && cat.phase === 'do') played++
     }
     expect(played).toBeGreaterThan(0)
-    expect(s.cat.bowl).toBeLessThan(100)
+    expect(s.catBowls.bowl).toBeLessThan(100)
     // тваринкам від котика лише весело: здоров'я не страждає
     expect(s.pets.every((p) => p.stats.health > 90)).toBe(true)
   }))
@@ -178,11 +216,11 @@ describe('котик не застрягає', () => {
     const s = newGame('hamster', 'К', Math.random, undefined, 'f')
     const apt = new Apartment()
     apt.setCages([0, 26, 52, 78].map((x) => ({ x, halfW: 6, halfD: 3.6 })))
-    const cat = new CatBrain(s.cat, { place: apt, roamers: () => [], cages: () => [0, 26, 52, 78].map((x) => ({ x, front: 7.6 })) })
+    const cat = new CatBrain(catOf(s), { bowls: s.catBowls, place: apt, roamers: () => [], cages: () => [0, 26, 52, 78].map((x) => ({ x, front: 7.6 })) })
     const rooms = new Set<number>()
     let goT = 0, stuck = 0, lastX = cat.x, lastZ = cat.z
     for (let i = 0; i < 24000; i++) {
-      s.cat.bowl = 100; s.cat.water = 100
+      s.catBowls.bowl = 100; s.catBowls.water = 100
       cat.update(0.05, { x: 1e4, z: 1e4, speed: 0, inRoom: false, tool: 'hand', pressed: false, overCat: false })
       rooms.add(zoneOf(apt, cat.x, cat.z))
       if (cat.y < 0.01) for (const w of apt.boxes) expect(inRect(w, cat.x, cat.z, -0.05)).toBe(false)
@@ -209,13 +247,13 @@ describe('котик-бешкетник', () => {
     brains.forEach((b, i) => { b.x = 20 + i * 30; b.z = 10 })
     const events: string[] = []
     const perchedOn = new Set<string>()
-    const cat = new CatBrain(s.cat, {
+    const cat = new CatBrain(catOf(s), { bowls: s.catBowls,
       place: apt, roamers: () => brains, cages: () => [0, 26].map((x) => ({ x, front: 7.6 })),
       event: (e) => { events.push(e.kind); if (e.kind === 'perch') perchedOn.add(e.name) },
     })
     let maxY = 0
     for (let i = 0; i < 36000; i++) {
-      s.cat.bowl = 100; s.cat.water = 100
+      s.catBowls.bowl = 100; s.catBowls.water = 100
       tick(apt, brains, 0.05)
       cat.update(0.05, { x: 1e4, z: 1e4, speed: 0, inRoom: false, tool: 'hand', pressed: false, overCat: false })
       apt.tick(0.05)
@@ -223,7 +261,7 @@ describe('котик-бешкетник', () => {
       expect(Number.isFinite(cat.x) && Number.isFinite(cat.y) && Number.isFinite(cat.z)).toBe(true)
       expect(cat.y).toBeGreaterThanOrEqual(0)
       if (cat.y < 0.01 && !cat.perch) {
-        for (const b of brains) expect(Math.hypot(cat.x - b.x, cat.z - b.z)).toBeGreaterThanOrEqual(CAT_GENTLE_DIST * 0.8 - 1e-6)
+        for (const b of brains) expect(Math.hypot(cat.x - b.x, cat.y - b.base - b.y, cat.z - b.z)).toBeGreaterThanOrEqual(CAT_GENTLE_DIST * 0.8 - 1e-6)
       }
     }
     expect(perchedOn.size).toBeGreaterThanOrEqual(2)
@@ -261,12 +299,12 @@ describe("котик і пір'їнка", () => {
     const s = newGame('hamster', 'К', Math.random, undefined, 'f')
     const apt = new Apartment()
     apt.setCages([0, 26].map((x) => ({ x, halfW: 6, halfD: 3.6 })))
-    const cat = new CatBrain(s.cat, { place: apt, roamers: () => [], cages: () => [] })
+    const cat = new CatBrain(catOf(s), { bowls: s.catBowls, place: apt, roamers: () => [], cages: () => [] })
     cat.x = 30; cat.z = 12
-    s.cat.stats.energy = 100
+    catOf(s).stats.energy = 100
     const lure = (x: number, z: number, y: number, secs: number) => {
       for (let i = 0; i < secs * 20; i++) {
-        s.cat.bowl = 100; s.cat.water = 100; s.cat.stats.energy = 100
+        s.catBowls.bowl = 100; s.catBowls.water = 100; catOf(s).stats.energy = 100
         // пір'їнка смикається туди-сюди біля точки
         const w = Math.sin(i * 0.3) * 0.8
         cat.update(0.05, { x: x + w, z, y, speed: 3, inRoom: true, tool: 'feather', pressed: false, overCat: false })
@@ -291,11 +329,11 @@ describe('котик стрибає з розумом', () => {
     const s = newGame('hamster', 'К', Math.random, undefined, 'f')
     const apt = new Apartment()
     apt.setCages([0, 26, 52, 78].map((x) => ({ x, halfW: 6, halfD: 3.6 })))
-    const cat = new CatBrain(s.cat, { place: apt, roamers: () => [], cages: () => [] })
+    const cat = new CatBrain(catOf(s), { bowls: s.catBowls, place: apt, roamers: () => [], cages: () => [] })
     const tops = apt.allPerches().flatMap((p) => [{ r: p.top, y: p.y }, ...(p.steps ?? []).map((st) => ({ r: st.top, y: st.y }))])
     let jumps = 0, steps = 0, was = false
     for (let i = 0; i < 60000; i++) {
-      s.cat.bowl = 100; s.cat.water = 100
+      s.catBowls.bowl = 100; s.catBowls.water = 100
       cat.update(0.05, { x: 1e4, z: 1e4, speed: 0, inRoom: false, tool: 'hand', pressed: false, overCat: false })
       if (cat.jumping) {
         if (!was) jumps++
@@ -342,5 +380,364 @@ describe("хом'як гризе клітку", () => {
       tick(gv, gb, 0.05)
       expect(gb[0].act.kind).not.toBe('gnaw')
     }
+  }))
+})
+
+describe('взяття на руки без довіри', () => {
+  it('перша спроба — тваринка втікає, друга — дається на руки (софтлоку немає)', () => withRandom(71, () => {
+    const s = newGame('hamster', 'Т', Math.random, undefined, 'f')
+    const cage = s.cages[0]
+    cage.owned = ['wheel', 'house', 'tunnel', 'ball']
+    s.pets[0].stats.trust = 0
+    const view = new CageView(cage)
+    const [b] = brainsFor(s, view, [s.pets[0].id])
+    const grab = (): HandInfo => ({ ...idleHand, x: b.x, z: b.z, inside: true, tool: 'carry', pressed: true, grab: true })
+
+    b.update(0.05, grab())
+    expect(b.act.kind).not.toBe('held')
+    expect(s.pets[0].grabTries).toBe(1)
+
+    // тваринка втекла: чекаємо, поки перестане тікати й заспокоїться
+    for (let i = 0; i < 4000 && (['flee', 'hide'].includes(b.act.kind) || b.fear > 40); i++) tick(view, [b], 0.05)
+    expect(['flee', 'hide']).not.toContain(b.act.kind)
+
+    b.update(0.05, grab())
+    expect(b.act.kind).toBe('held')
+    expect(s.pets[0].grabTries).toBe(1)
+  }))
+})
+
+describe('верхні поверхні в квартирі', () => {
+  for (const [name, species] of [['диван', 'guinea'], ['обідній стіл', 'hamster']] as const) {
+    it(`тваринку можна посадити на ${name}: лишається нагорі й гуляє по ньому`, () => withRandom(81, () => {
+      const s = newGame(species, 'Т', Math.random, undefined, 'f')
+      const p = s.pets[0]
+      p.roam = true
+      p.stats.trust = 80
+      const apt = new Apartment()
+      apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+      const perch = apt.perches.find((q) => q.name === name)!
+      const lvl = apt.levels.findIndex((L) => L.y === perch.y && L.minX === perch.top.minX)
+      expect(lvl).toBeGreaterThan(0)
+      const [b] = brainsFor(s, apt, [p.id])
+      const cx = (perch.area.minX + perch.area.maxX) / 2, cz = (perch.area.minZ + perch.area.maxZ) / 2
+      // стоїть на підлозі поруч, беремо на руки й несемо над меблі
+      b.x = perch.from.x; b.z = perch.from.z
+      const hand = (pressed: boolean, grab = false): HandInfo =>
+        ({ ...idleHand, x: cx, z: cz, inside: true, tool: 'carry', pressed, grab })
+      b.update(0.05, hand(true, true))
+      expect(b.act.kind).toBe('held')
+      for (let i = 0; i < 60; i++) b.update(0.05, hand(true))
+      // відпустили — падає на поверхню меблів, а не на підлогу
+      for (let i = 0; i < 60; i++) b.update(0.05, idleHand)
+      expect(b.lvl).toBe(lvl)
+      expect(b.base).toBeCloseTo(perch.y)
+      const spots = new Set<string>()
+      for (let i = 0; i < 6000; i++) {
+        tick(apt, [b], 0.05)
+        expect(b.lvl).toBe(lvl)
+        expect(inRect(apt.levels[lvl], b.x, b.z, 1e-6)).toBe(true)
+        spots.add(`${Math.round(b.x)},${Math.round(b.z)}`)
+      }
+      // не завмерла на місці: ходить поверхнею
+      expect(spots.size).toBeGreaterThan(3)
+    }))
+  }
+})
+
+describe('на меблі — за вдачею виду', () => {
+  /** 30 хв самостійного вигулу: на які поверхи квартири вид вибирається сам і чи злазить */
+  function roamAlone(species: Species, seed: number) {
+    return withRandom(seed, () => {
+      const s = newGame(species, 'Т', Math.random, undefined, 'f')
+      s.pets[0].roam = true
+      const apt = new Apartment()
+      apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+      const [b] = brainsFor(s, apt, [s.pets[0].id])
+      b.x = 30; b.z = 12
+      const visited = new Set<number>()
+      let downs = 0, prev = 0
+      for (let i = 0; i < 36000; i++) {
+        tick(apt, [b], 0.05)
+        if (b.climbing) continue
+        if (b.lvl > 0) expect(inRect(apt.levels[b.lvl], b.x, b.z, 1e-6)).toBe(true)
+        if (prev > 0 && b.lvl === 0) downs++
+        visited.add(b.lvl)
+        prev = b.lvl
+      }
+      const names = [...visited].filter((l) => l > 0).map((l) => apt.levelNames[l])
+      const heights = [...visited].filter((l) => l > 0).map((l) => apt.levels[l].y)
+      return { names, heights, downs }
+    })
+  }
+
+  for (const species of ['rabbit', 'chinchilla'] as Species[]) {
+    it(`${species}: сам застрибує на низькі меблі й зістрибує, на високі — ні`, () => {
+      const r = roamAlone(species, 94)
+      expect(r.names.length).toBeGreaterThan(0)
+      expect(r.heights.every((y) => y <= LOW_PERCH)).toBe(true)
+      expect(r.downs).toBeGreaterThan(0)
+    })
+  }
+
+  it("хом'як видирається лише по оббивці (диван, крісло, ліжко, їхні підлокітники, спинки, подушки) і злазить", () => {
+    const r = roamAlone('hamster', 92)
+    expect(r.names.length).toBeGreaterThan(0)
+    expect(r.names.every((n) => UPHOLSTERED.includes(n) || /дивана|крісла|подушка/.test(n))).toBe(true)
+    expect(r.downs).toBeGreaterThan(0)
+  })
+
+  it('свинка бігає лише підлогою', () => {
+    const r = roamAlone('guinea', 93)
+    expect(r.names).toEqual([])
+  })
+})
+
+describe('предмети до вподоби', () => {
+  /** скільки часу тваринка провела за кожним заняттям і де спала */
+  function live(species: Species, setup: (view: CageView) => void, seed: number) {
+    return withRandom(seed, () => {
+      const s = newGame(species, 'П', Math.random, undefined, 'f')
+      const cage = s.cages[0]
+      const view = new CageView(cage)
+      setup(view)
+      view.sync()
+      const brains = brainsFor(s, view, [s.pets[0].id])
+      const kinds: Record<string, number> = {}
+      const sleeps: { x: number; z: number; lvl: number }[] = []
+      for (let i = 0; i < 24000; i++) {
+        tick(view, brains, 0.05)
+        const b = brains[0]
+        kinds[b.act.kind] = (kinds[b.act.kind] ?? 0) + 1
+        if (b.act.kind === 'sleep' && b.act.phase === 'do' && i % 20 === 0) sleeps.push({ x: b.x, z: b.z, lvl: b.lvl })
+        // у другій половині — втомлюється: побачимо, де спить
+        if (i === 12000 || i === 18000) b.p.stats.energy = Math.min(b.p.stats.energy, 25)
+      }
+      return { kinds, sleeps, view }
+    })
+  }
+  const add = (view: CageView, id: Parameters<typeof autoPlace>[2]) => {
+    view.cage.place = { ...view.cage.place, [id]: autoPlace(view.area, view.cage, id)! }
+    view.cage.owned.push(id)
+  }
+
+  it('свинка не помічає колеса, а спить під гамаком', () => {
+    const r = live('guinea', (v) => { add(v, 'wheel'); add(v, 'hammock') }, 61)
+    expect(r.kinds.wheel ?? 0).toBe(0)
+    const h = r.view.spots.hammock
+    expect(r.sleeps.length).toBeGreaterThan(0)
+    expect(r.sleeps.filter((p) => Math.hypot(p.x - h.x, p.z - h.z) < 1).length / r.sleeps.length).toBeGreaterThan(0.5)
+  })
+
+  it("хом'як бігає в колесі й спить на лежанці на полиці", () => {
+    const r = live('hamster', (v) => { add(v, 'wheel'); add(v, 'bed') }, 62)
+    expect(r.kinds.wheel ?? 0).toBeGreaterThan(0)
+    const bed = r.view.spots.bed
+    expect(bed.lvl).toBeGreaterThan(0)
+    const onBed = r.sleeps.filter((p) => p.lvl === bed.lvl && Math.hypot(p.x - bed.x, p.z - bed.z) < 1)
+    // лежанка — улюблене, але не єдине місце: хом'як іще любить спати високо
+    expect(onBed.length / r.sleeps.length).toBeGreaterThan(0.3)
+  })
+
+  it("повернуте колесо й тунель: хом'як підходить з нового боку і бігає", () => {
+    const r = live('hamster', (v) => {
+      add(v, 'wheel'); add(v, 'tunnel')
+      for (const id of ['wheel', 'tunnel'] as const) {
+        const L = v.levels[0]
+        // шукаємо місце, де повернутий предмет стоїть правильно
+        outer: for (let x = L.minX + 1; x < L.maxX - 1; x += 0.5) for (let z = L.minZ + 1; z < L.maxZ - 1; z += 0.5) {
+          const at = { x, z, lvl: 0, rot: 1 }
+          if (!placeBlocker(v.area, v.cage, id, at)) { moveItem(v.cage, v.cage, id, at); v.sync(); break outer }
+        }
+        expect(v.cage.place?.[id]?.rot).toBe(1)
+      }
+    }, 64)
+    expect(r.kinds.wheel ?? 0).toBeGreaterThan(0)
+    expect(r.kinds.tunnel ?? 0).toBeGreaterThan(0)
+  })
+
+  it('на вигулі гризе гризак, який винесли на підлогу квартири', () => withRandom(63, () => {
+    const s = newGame('rabbit', 'К', Math.random, undefined, 'f')
+    s.pets[0].roam = true
+    const apt = new Apartment()
+    apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+    apt.cage = s.room = makeRoom()
+    s.cages[0].owned = ['chew']
+    moveItem(s.cages[0], apt.cage, 'chew', autoPlace(apt.area, apt.cage, 'chew')!)
+    apt.syncItems()
+    const [b] = brainsFor(s, apt, [s.pets[0].id])
+    b.x = 30; b.z = 12
+    let chewing = 0
+    for (let i = 0; i < 36000; i++) {
+      tick(apt, [b], 0.05)
+      if (b.act.kind === 'chew' && b.act.phase === 'do') chewing++
+    }
+    expect(chewing).toBeGreaterThan(0)
+  }))
+})
+
+describe('котик на руках', () => {
+  it('бере рукою 🫳, несе і відпускає: на диван — сидить на дивані, на підлогу — на підлозі; довго тримати — вирветься', () => withRandom(71, () => {
+    const s = newGame('hamster', 'К', Math.random, undefined, 'f')
+    const apt = new Apartment()
+    apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+    const events: string[] = []
+    const cat = new CatBrain(catOf(s), { bowls: s.catBowls, place: apt, roamers: () => [], cages: () => [], event: (e) => events.push(e.kind) })
+    const hand = (o: Partial<Parameters<CatBrain['update']>[1]>) =>
+      ({ x: 1e4, z: 1e4, speed: 0, inRoom: true, tool: 'carry', pressed: false, overCat: false, ...o })
+    const run = (sec: number, h: ReturnType<typeof hand>) => { for (let i = 0; i < sec / 0.05; i++) cat.update(0.05, h) }
+    const sofa = apt.perches.find((p) => p.name === 'диван')!
+    const mid = { x: (sofa.top.minX + sofa.top.maxX) / 2, z: (sofa.top.minZ + sofa.top.maxZ) / 2 }
+
+    run(0.05, hand({ pressed: true, overCat: true }))
+    expect(cat.kind).toBe('held')
+    run(2, hand({ pressed: true, carry: { ...mid, y: sofa.y } }))
+    expect(Math.hypot(cat.x - mid.x, cat.z - mid.z)).toBeLessThan(0.3)
+    expect(cat.y).toBeGreaterThan(sofa.y)
+    run(2, hand({}))
+    expect(cat.perch?.name).toBe('диван')
+    expect(cat.y).toBeCloseTo(sofa.y)
+
+    // знову на руки — і на підлогу посеред вітальні
+    run(0.05, hand({ pressed: true, overCat: true }))
+    expect(cat.kind).toBe('held')
+    expect(cat.perch).toBeNull()
+    run(2, hand({ pressed: true, carry: { x: 10, z: 14, y: 0 } }))
+    run(2, hand({}))
+    expect(cat.kind).not.toBe('held')
+    expect(cat.y).toBe(0)
+    expect(Math.hypot(cat.x - 10, cat.z - 14)).toBeLessThan(1.5)
+
+    // тримати довго — сам вирветься
+    run(0.05, hand({ pressed: true, overCat: true }))
+    run(25, hand({ pressed: true, carry: { x: 10, z: 14, y: 0 } }))
+    expect(cat.kind).not.toBe('held')
+    expect(events).toContain('wriggled')
+  }))
+})
+
+describe('їжа на полицях і меблях', () => {
+  const food = (x: number, z: number, lvl: number): FoodDrop => ({ id: 'carrot', x, z, lvl, mesh: new THREE.Group() })
+
+  it("хом'як вилазить по їжу на полицю клітки", () => withRandom(81, () => {
+    const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    const view = new CageView(s.cages[0])
+    const brains = brainsFor(s, view, [s.pets[0].id])
+    const L = view.levels[2]
+    brains.foods.push(food((L.minX + L.maxX) / 2, (L.minZ + L.maxZ) / 2, 2))
+    s.pets[0].stats.satiety = 30
+    for (let i = 0; i < 6000 && brains.foods.length; i++) tick(view, brains, 0.05)
+    expect(brains.foods.length).toBe(0)
+  }))
+
+  for (const [where, x, z] of [['подушка', 108, 41], ['підлокітник дивана', 33, 12], ['спинка крісла', 56, 12]] as const) {
+    it(`хом'як залазить по їжу: ${where}`, () => withRandom(83, () => {
+      const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+      s.pets[0].roam = true
+      const apt = new Apartment()
+      apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+      const brains = brainsFor(s, apt, [s.pets[0].id])
+      brains[0].x = x - 20; brains[0].z = z
+      const i = apt.levelNames.indexOf(where)
+      const L = apt.levels[i]
+      brains.foods.push(food((L.minX + L.maxX) / 2, (L.minZ + L.maxZ) / 2, i))
+      for (let k = 0; k < 9000 && brains.foods.length; k++) {
+        s.pets[0].stats.satiety = 30
+        tick(apt, brains, 0.05)
+        if (!brains[0].climbing && brains[0].lvl > 0) expect(inRect(apt.levels[brains[0].lvl], brains[0].x, brains[0].z, 1e-6)).toBe(true)
+      }
+      expect(brains.foods.length).toBe(0)
+    }))
+  }
+
+  for (const [species, reaches] of [['rabbit', true], ['guinea', false]] as const) {
+    it(`${species}: їжа на дивані — ${reaches ? 'застрибує й з\'їдає' : 'з підлоги не дістає'}`, () => withRandom(82, () => {
+      const s = newGame(species, 'Т', Math.random, undefined, 'f')
+      s.pets[0].roam = true
+      const apt = new Apartment()
+      apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+      const brains = brainsFor(s, apt, [s.pets[0].id])
+      brains[0].x = 33; brains[0].z = 12
+      const i = apt.perches.findIndex((p) => p.name === 'диван') + 1
+      const L = apt.levels[i]
+      brains.foods.push(food((L.minX + L.maxX) / 2, (L.minZ + L.maxZ) / 2, i))
+      for (let k = 0; k < 6000 && brains.foods.length; k++) {
+        s.pets[0].stats.satiety = 30
+        tick(apt, brains, 0.05)
+      }
+      expect(brains.foods.length).toBe(reaches ? 0 : 1)
+    }))
+  }
+})
+
+describe("хом'як дереться по стінках", () => {
+  it('лізе вгору біля ґрат, інколи падає на спинку, перевертається — і живе далі', () => withRandom(91, () => {
+    const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    s.cages[0].tiers = 0
+    const view = new CageView(s.cages[0])
+    const brains = brainsFor(s, view, [s.pets[0].id])
+    const b = brains[0]
+    const L = view.levels[0]
+    const seen = { scale: 0, flop: 0, rollover: 0 }
+    let maxY = 0
+    for (let i = 0; i < 36000; i++) {
+      s.pets[0].stats.fun = Math.min(s.pets[0].stats.fun, 30)
+      tick(view, brains, 0.05)
+      const k = b.act.kind
+      if (k === 'scale' || k === 'flop' || k === 'rollover') {
+        if (b.act.phase === 'do') seen[k]++
+        maxY = Math.max(maxY, b.y)
+        // біля ґрат і в межах клітки
+        expect(inRect(L, b.x, b.z, 0.5)).toBe(true)
+      }
+      expect(b.y).toBeGreaterThanOrEqual(0)
+      // після падіння завжди перевертається на лапки
+      if (k !== 'flop' && k !== 'rollover' && k !== 'scale' && k !== 'wheel') expect(b.y).toBeLessThan(0.5)
+    }
+    expect(seen.scale).toBeGreaterThan(0)
+    expect(seen.flop).toBeGreaterThan(0)
+    expect(seen.rollover).toBeGreaterThan(0)
+    expect(maxY).toBeGreaterThan(0.7)
+  }))
+
+  it('свинки по стінках не деруться', () => withRandom(92, () => {
+    const s = newGame('guinea', 'С', Math.random, undefined, 'f')
+    const view = new CageView(s.cages[0])
+    const brains = brainsFor(s, view, [s.pets[0].id])
+    for (let i = 0; i < 12000; i++) {
+      tick(view, brains, 0.05)
+      expect(brains[0].act.kind).not.toBe('scale')
+    }
+  }))
+})
+
+describe('котик лякає', () => {
+  it('боязка тваринка тікає від котика — подалі від нього; смілива здебільшого ні', () => withRandom(41, () => {
+    const s = newGame('guinea', 'Б', Math.random, undefined, 'f')
+    const p = s.pets[0]
+    p.roam = true
+    const apt = new Apartment()
+    apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+    const [b] = brainsFor(s, apt, [p.id])
+    const cat = { x: 22, z: 12 }
+    const tries = (bravery: number) => {
+      p.traits.bravery = bravery; p.traits.playfulness = 20; p.stats.trust = 30
+      let n = 0
+      for (let i = 0; i < 200; i++) {
+        b.x = 25; b.z = 12; b.decide()
+        if (b.catScare(cat.x, cat.z)) n++
+      }
+      return n
+    }
+    const shy = tries(5), brave = tries(95)
+    expect(shy).toBeGreaterThan(brave * 2)
+    p.traits.bravery = 0; p.stats.trust = 0
+    b.x = 25; b.z = 12; b.decide()
+    let scared = false
+    for (let i = 0; i < 50 && !scared; i++) { b.decide(); scared = b.catScare(cat.x, cat.z) }
+    expect(scared).toBe(true)
+    expect(b.act.kind).toBe('flee')
+    for (let i = 0; i < 200; i++) tick(apt, [b], 0.05)
+    expect(Math.hypot(b.x - cat.x, b.z - cat.z)).toBeGreaterThan(5)
   }))
 })

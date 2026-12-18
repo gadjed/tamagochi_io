@@ -1,13 +1,17 @@
 import * as THREE from 'three'
 import './style.css'
-import { Brain, zoneOf, type Env, type FoodDrop, type HandInfo } from './brain'
+import { Brain, inRect, zoneOf, type Env, type FoodDrop, type HandInfo } from './brain'
 import { CatBrain, type CatEvent } from './cat'
 import {
-  CAGE_PRICE, EXPAND_PRICE, FOODS, MAX_CAGES, SLOT_STEP, SPECIES, TIER_PRICE, type FoodId, type Species,
+  BUILTINS, CAGE_PRICE, EXPAND_PRICE, FOODS, isBuiltin, ITEMS, MAX_CAGES, placeDef, SLOT_STEP, SPECIES, TIER_PRICE,
+  type FoodId, type PlaceId, type Placement, type Species,
 } from './config'
+import { autoPlace, moveItem, placeBlocker, snapWall } from './layout'
+import { DECOR, decorBlocker, defaultDecor, freeFloorSpot, type DecorItem } from './decor'
+import { GEAR_SPOT, canMate, catLife, catPregnancy, catScale, conceiveCat, isKitten, makeCat, sexIcon, type CatGear } from './cats'
 import { checkAchievements, describeNews, rollDay, track, type GoalEvent, type GoalNews } from './goals'
 import type { Look } from './look'
-import { CAT_BOWL, CAT_WATER, FLOOR_Y, type Apartment } from './scene/apartment'
+import { CAT_BOWL, CAT_WATER, FLOOR_Y, TRASH, type Apartment } from './scene/apartment'
 import { CageView } from './scene/cageView'
 import { CatModel } from './scene/catModel'
 import { Hand } from './scene/hand'
@@ -16,14 +20,16 @@ import { PetModel } from './scene/petModel'
 import { World } from './scene/world'
 import {
   applyOffline, attemptTrick, clamp, eat, growth, homesick, isAdult, isSick, mixed, mood, overcrowd, pregnancyProgress,
-  stress, tickCage, tickNeeds, trickBlocker,
+  OFFLINE_CAP_SEC, OFFLINE_SCALE, stress, tickCage, tickNeeds, trickBlocker,
 } from './sim'
 import { conceive, crowdDrift, dueNow, giveBirth, meet, relKey, type Meeting } from './social'
 import { sound, type Voice } from './sound'
 import {
-  cageBlocker, cageById, canPay, load, makeCage, makePet, newGame, pay, persist, wipe, type Cage, type Pet, type Save,
+  cageBlocker, cageById, canPay, load, makeCage, makePet, makeRoom, newGame, pay, persist, SCOOP_CAP, scoopLoad, wipe,
+  type Cage, type Cat, type Pet, type Save,
 } from './state'
 import { petIcon, startScreen, UI } from './ui'
+import { markReleaseSeen, needsReleaseModal, promiseRestartBonus, releaseModal, takeRestartBonus, watchServerVersion } from './release'
 
 const canvas = document.querySelector<HTMLCanvasElement>('#scene')!
 const world = new World(canvas)
@@ -40,17 +46,30 @@ if (import.meta.env.DEV && q.has('gallery')) {
     world.updateLight(new Date(2026, 5, 1, 13))
     run(s, false, after)
   })
+} else if (saved && needsReleaseModal(saved.ver)) {
+  // велике оновлення: що нового — і почати спочатку з бонусом чи грати далі (вікно — лише раз)
+  releaseModal(
+    () => { wipe(); promiseRestartBonus(); location.reload() },
+    () => run(saved),
+  )
 } else if (saved) run(saved)
 else {
   const preview = startPreview()
   startScreen(
     (species, name, look, sex) => {
       preview.stop()
-      run(newGame(species, name, Math.random, look, sex))
+      // нова гра вже на новій версії: вікна «що нового» їй не треба
+      markReleaseSeen()
+      const s = newGame(species, name, Math.random, look, sex)
+      const bonus = takeRestartBonus()
+      s.coins += bonus
+      run(s, true, bonus ? (g) => g.ui.toast(`🎁 Бонус за новий старт: +${bonus} 🪙. Загляни в магазин — там котики!`) : undefined)
     },
     (species, look) => preview.show(species, look),
   )
 }
+// гра зберігається сама при закритті сторінки (pagehide), тож оновлювати можна будь-коли
+if (!q.has('gallery') && !q.has('quick')) watchServerVersion()
 
 /** тваринка крупним планом у порожній клітці, поки гравець обирає вигляд */
 function startPreview() {
@@ -129,7 +148,7 @@ export interface Game {
   cages: Map<number, CageEnt>
   world: World
   ui: UI
-  cat: CatBrain
+  cats: () => CatBrain[]
   /** лише для розробки: одразу почати зустріч потрібного виду */
   forceMeet(a: number, b: number, what: Meeting): void
   /** лише для розробки: випустити на вигул */
@@ -146,6 +165,25 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   save()
 
   const apt = world.apartment
+  // підлога квартири зберігається: предмети, які туди винесли, і какульки з вигулу
+  apt.cage = s.room ??= makeRoom()
+  apt.syncItems()
+  // посуд на меблях: у новій грі (і в старому збереженні) — звична розстановка
+  apt.setDecor(s.decor ??= defaultDecor(apt.surfaces))
+  apt.onDecorChange = () => save()
+  /** поставити котячу річ на вільне місце підлоги */
+  function addGear(id: CatGear) {
+    const it: DecorItem = { id: Math.max(0, ...apt.decor.map((d) => d.id)) + 1, kind: id, x: 0, z: 0, lvl: 0 }
+    const A = apt.area
+    const at = freeFloorSpot(apt.surfaces, apt.decor, it, GEAR_SPOT[id], (x, z, r) => !!A.blocked?.(x, z, r, 0))
+    if (!at) return false
+    Object.assign(it, at)
+    apt.addDecor(it)
+    return true
+  }
+  // старе збереження: котик жив тут із лежанкою — вона лишається
+  for (const g of s.giftGear ?? []) addGear(g)
+  delete s.giftGear
   const cages = new Map<number, CageEnt>()
   const pets = new Map<number, PetEnt>()
   const room: CageEnt = {
@@ -153,6 +191,13 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     label: null, crowdWarned: false, mixWarned: false,
   }
   const areas = () => [...cages.values(), room]
+  room.cage.poops.forEach((p) => addPoopMesh(apt, p))
+  /** куди можна ставити предмети в цьому місці */
+  const areaOf = (ce: CageEnt) => (ce === room ? apt.area : viewOf(ce).area)
+  /** перебудувати предмети місця */
+  const syncArea = (ce: CageEnt) => (ce === room ? apt.syncItems() : viewOf(ce).sync())
+  /** корінь мешів предметів місця */
+  const itemsRoot = (ce: CageEnt) => (ce === room ? apt.items.root : viewOf(ce).eq.root)
   const petsOf = (ce: CageEnt) => [...pets.values()].filter((pe) => pe.ce === ce)
   const crowdOf = (ce: CageEnt) => (ce === room ? 0 : overcrowd(s, ce.cage))
   const stressOf = (ce: CageEnt) => (ce === room ? 0 : stress(s, ce.cage))
@@ -246,6 +291,34 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       if (!pe || pe.ce !== room) return
       movePet(pe, cages.get(pe.pet.cage)!, 0, 1)
     },
+    placeNew(cageId, id) {
+      const ce = cages.get(cageId)
+      // м'ячик і пляшечка місця не мають
+      if (!ce || ITEMS[id].fixed) return null
+      const at = autoPlace(areaOf(ce), ce.cage, id)
+      if (!at) return `У клітці №${ce.cage.slot + 1} немає вільного місця для «${ITEMS[id].name}». Переставь щось рукою 🫳`
+      ce.cage.place = { ...ce.cage.place, [id]: at }
+      return null
+    },
+    buyCat(sex) {
+      const c = makeCat(s.nextId++, Math.random, sex)
+      s.cats.push(c)
+      // заходить з передпокою
+      addCat(c, { x: 4, z: 14 })
+      sound.catVoice('meow', 1, 1)
+      ui.toast(`🐈 ${sex === 'f' ? 'Кішечка' : 'Котик'} ${c.name} ${sexIcon(c)} тепер живе з вами! Не забудь насипати корму в миску на кухні`)
+      save()
+    },
+    buyGear(id) {
+      return addGear(id) ? null : 'На підлозі немає вільного місця — переставь щось'
+    },
+    rename(petId, name) {
+      const p = s.pets.find((x) => x.id === petId)
+      if (!p) return
+      p.name = name.slice(0, 20)
+      ui.renderPets(true)
+      save()
+    },
   })
 
   function announce(news: GoalNews[]) {
@@ -263,9 +336,9 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   }
 
   // ---- клітки
-  function addPoopMesh(view: AreaView, p: { x: number; z: number }) {
+  function addPoopMesh(view: AreaView, p: { x: number; z: number; y?: number }) {
     const m = poopMesh()
-    m.position.set(p.x, 0, p.z)
+    m.position.set(p.x, p.y ?? 0, p.z)
     view.poops.add(m)
   }
 
@@ -291,6 +364,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     const view = new CageView(c)
     world.scene.add(view.root)
     const toy = ballMesh()
+    toy.userData.item = 'ball'
     toy.position.set(0, 0.34, 1.6)
     view.inner.add(toy)
     c.poops.forEach((p) => addPoopMesh(view, p))
@@ -399,8 +473,9 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     poop(b: Brain, x: number, z: number) {
       const ce = pets.get(b.p.id)!.ce
       const L = ce.view.levels[0]
-      // з полиці какулька падає на підлогу клітки
-      const p = {
+      // з полиці какулька падає на підлогу клітки; на меблях у квартирі — лишається на них
+      const top = ce === room && b.lvl > 0 ? ce.view.levels[b.lvl] : null
+      const p: { x: number; z: number; y?: number } = top ? { x, z, y: top.y } : {
         x: THREE.MathUtils.clamp(x, L.minX - 0.3, L.maxX + 0.3),
         z: THREE.MathUtils.clamp(z, L.minZ - 0.2, L.maxZ + 0.2),
       }
@@ -445,6 +520,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   }
 
   for (const c of s.cages) addCage(c)
+  ui.scoopLoad(scoopLoad(s), SCOOP_CAP)
   for (const p of s.pets) addPet(p)
   for (const ce of cages.values()) houseFor(ce)
   if (away > 1800) ui.toast(`З поверненням! Тваринки чекають на тебе`)
@@ -453,26 +529,72 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     ui.toast(`😟 ${lost.map((p) => p.name).join(', ')} весь цей час ${lost.length > 1 ? 'блукали' : 'блукала'} квартирою. Поверни в клітку!`)
   }
 
-  // ---- котик
-  const catModel = new CatModel(s.cat.seed)
-  apt.inner.add(catModel.root)
-  const cat = new CatBrain(s.cat, {
-    place: apt,
-    roamers: () => petsOf(room).map((pe) => pe.brain),
-    cages: () => [...cages.values()].map((ce) => ({ x: viewOf(ce).centerX, front: viewOf(ce).dims.halfD + 4 })),
-    event: (e) => catEvent(e),
-  })
+  // ---- котики: купують у магазині; котик і кішечка заводять кошенят
+  interface CatEnt { cat: Cat; brain: CatBrain; model: CatModel; kind: string; playWith: number | null }
+  const catEnts = new Map<number, CatEnt>()
+  /** котик під курсором */
+  let catHover: CatEnt | null = null
+  function addCat(c: Cat, at?: { x: number; z: number }) {
+    const model = new CatModel(c.seed)
+    apt.inner.add(model.root)
+    const brain: CatBrain = new CatBrain(c, {
+      place: apt,
+      bowls: s.catBowls,
+      roamers: () => petsOf(room).map((pe) => pe.brain),
+      cages: () => [...cages.values()].map((ce) => ({ x: viewOf(ce).centerX, front: viewOf(ce).dims.halfD + 4 })),
+      event: (e) => catEvent(e, ent),
+      others: () => [...catEnts.values()].filter((o) => o !== ent).map((o) => o.brain),
+      // котик іде до кішечки, яка поруч на підлозі й не зайнята
+      mate: () => {
+        if (c.sex !== 'm') return undefined
+        const f = [...catEnts.values()].find((o) => o.cat.sex === 'f' && canMate(c, o.cat, s.cats.length) &&
+          !o.brain.perch && !o.brain.jumping && o.brain.kind !== 'held' && o.brain.kind !== 'sleep')
+        return f?.brain
+      },
+    })
+    if (at) { brain.x = at.x; brain.z = at.z }
+    const ent: CatEnt = { cat: c, brain, model, kind: '', playWith: null }
+    catEnts.set(c.id, ent)
+    return ent
+  }
+  for (const c of s.cats) addCat(c)
+  // поки нас не було, кошенята підросли, а котята могли й народитися
+  for (const b of catLife(s, Math.min(away, OFFLINE_CAP_SEC) * OFFLINE_SCALE)) {
+    for (const k of b.kittens) addCat(k, { x: catEnts.get(b.mom.id)!.brain.x, z: catEnts.get(b.mom.id)!.brain.z })
+    if (b.kittens.length) ui.toast(`🐱 Поки тебе не було, ${b.mom.name} привела кошенят: ${b.kittens.map((k) => k.name).join(', ')}!`)
+  }
+
   const catSaid = new Set<string>()
   /** пустощі котика: підказки (по разу) і звуки */
-  function catEvent(e: CatEvent) {
+  function catEvent(e: CatEvent, ce: CatEnt) {
+    const cat = ce.brain
     const v = loudness(room, cat.x, cat.z)
     const once = (key: string, text: string) => {
       if (catSaid.has(key)) return
       catSaid.add(key)
       ui.toast(text)
     }
-    const n = s.cat.name
+    const n = ce.cat.name
     switch (e.kind) {
+      case 'toy':
+        sound.catVoice('meow', v * 0.6, 8)
+        once(`toy:${ce.cat.id}:${e.fav}`, e.fav
+          ? `😻 ${n} обожнює свою улюблену іграшку — ${e.name.toLowerCase()}!`
+          : `😺 ${n} ганяє: ${e.name.toLowerCase()}`)
+        if (e.fav) sound.play('purr', 1, v * 0.5)
+        break
+      case 'court': {
+        const f = catEnts.get(e.with)
+        if (!f) break
+        if (!sound.catVoice('purr', v, 2)) sound.play('purr', 1, v)
+        // не щоразу: іноді просто помуркотіли
+        if (canMate(ce.cat, f.cat, s.cats.length) && Math.random() < 0.6) {
+          conceiveCat(f.cat, ce.cat)
+          ui.toast(`💕 ${n} і ${f.cat.name} помуркотіли одне до одного — скоро будуть кошенята!`)
+          save()
+        } else once('court', `💕 ${n} залицяється до ${f.cat.name}`)
+        break
+      }
       case 'perch':
         once('perch:' + e.name, `🐈 ${n} застрибнув на ${e.name}`)
         break
@@ -485,12 +607,30 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
         sound.play('plop', 0, v)
         ui.toast(`🪴 Бах! ${n} перекинув вазон. Клацни по ньому рукою, щоб підняти`)
         break
+      case 'swipe':
+        sound.play('bonk', 0, v * 0.8)
+        once('swipe', `😼 Дзень! ${n} зіштовхнув зі столу: ${e.name.toLowerCase()}. Візьми рукою й постав назад — або тицьни по котику, поки цілиться`)
+        break
       case 'scolded':
-        ui.toast(`🙀 ${n}, не можна! …Він зробив вигляд, що нічого не було`)
+        sound.catVoice('meow', v, 2)
+        ui.toast(`🙀 ${n}, не можна!`)
+        break
+      case 'shooed':
+        sound.catVoice('meow', v, 2)
+        ui.toast(`🧹 ${n} втік від совка. Совком не граються!`)
+        break
+      case 'held':
+        once('held', `🐈 ${n} у тебе на руках — муркоче. Відпусти, де хочеш: на підлогу, диван чи стіл`)
+        break
+      case 'dropped':
+        if (e.name) once('dropped:' + e.name, `🐈 ${n} тепер на: ${e.name}`)
+        break
+      case 'wriggled':
+        sound.catVoice('meow', v, 1)
+        ui.toast(`😾 ${n} набридло на руках — вирвався і зістрибнув`)
         break
     }
   }
-  let catKind = ''
   const playWarned = new Set<number>()
 
   const hand = new Hand()
@@ -533,8 +673,9 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     ray.setFromCamera(ndc, world.view)
     const boxes = [...pets.values()].map((pe) => pe.model.hitbox)
     const petHit = ray.intersectObjects(boxes, false)[0]
-    const catHit = ray.intersectObject(catModel.hitbox, false)[0]
+    const catHit = ray.intersectObjects([...catEnts.values()].map((c) => c.model.hitbox), false)[0]
     overCat = !!catHit && (!petHit || catHit.distance < petHit.distance)
+    catHover = overCat ? [...catEnts.values()].find((c) => c.model.hitbox === catHit.object) ?? null : null
     hover = petHit && !overCat ? [...pets.values()].find((pe) => pe.model.hitbox === petHit.object) ?? null : null
     const tool = ui.tool
     if (hover && petHit && (tool === 'hand' || tool === 'bath' || tool === 'medicine')) {
@@ -544,7 +685,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       cursor.copy(petHit.point)
       return
     }
-    if (overCat && catHit && tool === 'hand') {
+    if (overCat && catHit && (tool === 'hand' || tool === 'scoop')) {
       curCe = room
       apt.local(catHit.point, local)
       cursor.copy(catHit.point)
@@ -586,6 +727,221 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     curCe = null
   }
 
+  // ---- переставити предмет: затиснути рукою, перенести (R — повернути) і відпустити — у клітці, в іншу клітку чи на підлогу
+  /** що в руці: предмет з місцем, миска або м'ячик (він котиться, тож місця не має) */
+  type Held = PlaceId | 'ball' | 'decor'
+  interface Drag {
+    from: CageEnt; id: Held; rot: number; src: THREE.Object3D; ghost: THREE.Object3D; mats: THREE.MeshStandardMaterial[]
+    /** тарілка, чашка, книжка з квартири */
+    decor?: DecorItem
+  }
+  let drag: Drag | null = null
+  const dragTmp = new THREE.Vector3()
+  const dragPlane = new THREE.Plane()
+  const heldDef = (id: Held, dec?: DecorItem): { name: string; r: number; fixed?: boolean } =>
+    id === 'decor' ? { ...DECOR[dec?.kind ?? 'cup'], fixed: false } : id === 'ball' ? { ...ITEMS.ball, fixed: false } : placeDef(id)
+  const heldIcon = (id: PlaceId | 'ball') => (isBuiltin(id) ? BUILTINS[id].icon : ITEMS[id].icon)
+  const decorOf = (o: THREE.Object3D) => apt.decor.find((d) => d.id === o.userData.decor)
+
+  /** предмет під курсором: обладнання, миски, м'ячик */
+  function itemUnderCursor() {
+    let best: { ce: CageEnt; obj: THREE.Object3D; d: number } | null = null
+    for (const ce of areas()) {
+      const targets = ce.toy.visible && ce !== room ? [itemsRoot(ce), ce.toy] : ce === room ? [itemsRoot(ce), apt.decorRoot] : [itemsRoot(ce)]
+      const hit = ray.intersectObjects(targets, true).find((h) => h.object.visible)
+      if (!hit || (best && best.d < hit.distance)) continue
+      let o: THREE.Object3D | null = hit.object
+      while (o && o.userData.item === undefined) o = o.parent
+      if (o) best = { ce, obj: o, d: hit.distance }
+    }
+    return best
+  }
+
+  function startDrag() {
+    const got = itemUnderCursor()
+    if (!got) return false
+    const id = got.obj.userData.item as Held
+    const dec = id === 'decor' ? decorOf(got.obj) : undefined
+    if (id === 'decor' && (!dec || apt.falling(dec.id))) return true
+    const def = heldDef(id, dec)
+    if (def.fixed) { ui.toast(`${def.name} не переставляється`); return true }
+    got.obj.scale.setScalar(1)
+    lifted = null
+    const ghost = got.obj.clone(true)
+    const mats: THREE.MeshStandardMaterial[] = []
+    ghost.traverse((o) => {
+      const m = o as THREE.Mesh
+      if (!m.isMesh) return
+      const mat = (m.material as THREE.MeshStandardMaterial).clone()
+      mat.transparent = true
+      mat.opacity = 0.8
+      m.material = mat
+      mats.push(mat)
+    })
+    // у квартирі все трохи більше: тримаємо предмет у масштабі того місця, звідки взяли
+    got.obj.getWorldScale(ghost.scale)
+    world.scene.add(ghost)
+    got.obj.visible = false
+    const rot = id === 'ball' ? 0 : id === 'decor' ? dec!.rot ?? 0 : got.ce.cage.place?.[id]?.rot ?? 0
+    // упала чашка — у руці знову стоїть рівно
+    if (dec) ghost.rotation.set(0, 0, 0)
+    drag = { from: got.ce, id, rot, src: got.obj, ghost, mats, decor: dec }
+    sound.play('creak', 0, 0.5)
+    return true
+  }
+
+  // R — повернути предмет у руці на чверть оберту
+  addEventListener('keydown', (e) => {
+    if (!drag || e.code !== 'KeyR' || e.repeat) return
+    drag.rot = (drag.rot + 1) % 4
+    sound.play('creak', 0, 0.3)
+  })
+
+  /** куди зараз упаде предмет: найближча до камери поверхня (полиця, дно клітки, підлога) */
+  function dropTarget(): { ce: CageEnt; at: Placement; y: number } | null {
+    if (!drag) return null
+    const m = heldDef(drag.id, drag.decor).r * 0.7, rot = drag.rot
+    const wall = !drag.decor && drag.id !== 'ball' && drag.id !== 'decor' && !!placeDef(drag.id).wall
+    let best: { ce: CageEnt; at: Placement; y: number; d: number } | null = null
+    // посуд — лише по квартирі: підлога й поверхні меблів
+    for (const ce of drag.decor ? [room] : areas()) {
+      const v = ce.view
+      v.levels.forEach((L, lvl) => {
+        dragTmp.set(0, L.y, 0)
+        v.root.localToWorld(dragTmp)
+        dragPlane.set(new THREE.Vector3(0, 1, 0), -dragTmp.y)
+        if (!ray.ray.intersectPlane(dragPlane, hitW)) return
+        const d = ray.ray.origin.distanceTo(hitW)
+        if (best && best.d < d) return
+        const p = v.root.worldToLocal(hitW.clone())
+        // біля краю полиці — притягуємо всередину
+        if (!inRect(L, p.x, p.z, ce === room ? 0 : 0.8)) return
+        const x = Math.max(L.minX + m, Math.min(L.maxX - m, p.x))
+        const z = Math.max(L.minZ + m, Math.min(L.maxZ - m, p.z))
+        // сінниця — до найближчої стінки дна, сама повертається сіном досередини
+        if (wall) {
+          if (lvl > 0 || ce === room) return
+          best = { ce, at: snapWall(L, { x: p.x, z: p.z, lvl }), y: L.y, d }
+          return
+        }
+        best = { ce, at: { x, z, lvl, ...(rot ? { rot } : {}) }, y: L.y, d }
+      })
+    }
+    return best
+  }
+
+  /** чому сюди не можна; null — можна */
+  function dropBlocker(t: { ce: CageEnt; at: Placement }) {
+    if (!drag) return 'Нічого не тримаєш'
+    if (drag.decor) {
+      const A = areaOf(room)
+      return decorBlocker(apt.surfaces, apt.decor, drag.decor, t.at, (x, z, r) => !!A.blocked?.(x, z, r, 0))
+    }
+    const id = drag.id as PlaceId | 'ball'
+    const def = heldDef(id)
+    if (isBuiltin(id) && t.ce !== drag.from) return `${def.name} лишається у своїй клітці`
+    if (id === 'ball') {
+      if (t.ce === room) return "М'ячик — лише в клітку: у квартирі закотиться під диван"
+      if (t.at.lvl > 0) return "М'ячик котиться лише по дну"
+    }
+    if (t.ce !== drag.from && !isBuiltin(id) && t.ce.cage.owned.includes(id)) {
+      return `${t.ce === room ? 'На підлозі' : `У клітці №${t.ce.cage.slot + 1}`} уже є ${def.name.toLowerCase()}`
+    }
+    if (id === 'ball') return null
+    return placeBlocker(areaOf(t.ce), t.ce.cage, id, t.at)
+  }
+
+  /** чи можна зараз узяти предмет: рукою, не по тваринці й не по котику */
+  const canTakeItem = () => (ui.tool === 'carry' || ui.tool === 'hand') && !hover && !overCat
+
+  /** предмет під курсором ледь збільшується: видно, що його можна взяти */
+  let lifted: THREE.Object3D | null = null
+  function highlightItem() {
+    const got = !drag && !pressed && canTakeItem() ? itemUnderCursor() : null
+    const o = got && !heldDef(got.obj.userData.item as Held, decorOf(got.obj)).fixed ? got.obj : null
+    if (o === lifted) return
+    lifted?.scale.setScalar(1)
+    lifted = o
+    lifted?.scale.setScalar(1.08)
+  }
+
+  function dragTick() {
+    highlightItem()
+    if (!drag) return
+    const t = dropTarget()
+    const ok = !!t && !dropBlocker(t)
+    if (t) {
+      dragTmp.set(t.at.x, t.y + 0.35, t.at.z)
+      t.ce.view.root.localToWorld(dragTmp)
+      drag.ghost.position.copy(dragTmp)
+      t.ce.view.root.getWorldScale(drag.ghost.scale)
+    } else {
+      drag.ghost.position.copy(cursor)
+    }
+    // настінна сінниця повертається сама, за стінкою
+    if (t && drag.id !== 'ball' && drag.id !== 'decor' && placeDef(drag.id).wall) drag.rot = t.at.rot ?? 0
+    if (drag.id !== 'ball') drag.ghost.rotation.set(0, (drag.rot * Math.PI) / 2, 0)
+    for (const m of drag.mats) m.emissive.setHex(ok ? 0x000000 : 0x7a1010)
+  }
+
+  /** які заняття тримаються за цей предмет */
+  const USES: Partial<Record<Held, string[]>> = {
+    wheel: ['wheel'], tunnel: ['tunnel'], chew: ['chew'], hayrack: ['hay'], water: ['drink'], ball: ['ball'],
+    house: ['sleep'], bed: ['sleep'], hut: ['sleep'], hammock: ['sleep'],
+  }
+
+  function endDrag() {
+    if (!drag) return
+    const d = drag
+    const t = dropTarget()
+    const no = t ? dropBlocker(t) : d.decor ? 'Постав на меблі чи на підлогу' : 'Постав у клітку чи на підлогу'
+    drag = null
+    world.scene.remove(d.ghost)
+    d.mats.forEach((m) => m.dispose())
+    d.src.visible = true
+    if (!t || no) {
+      // не вийшло: предмет лишається, де стояв
+      if (no) ui.toast(`↩️ ${no}`)
+      return
+    }
+    if (d.decor) {
+      // переставили посуд: стоїть рівно там, куди поставили
+      Object.assign(d.decor, { x: t.at.x, z: t.at.z, lvl: t.at.lvl, rot: d.rot, down: false })
+      apt.placeDecor(d.decor)
+      sound.play('plop')
+      save()
+      return
+    }
+    const id = d.id as PlaceId | 'ball'
+    const def = heldDef(id)
+    if (id === 'ball') {
+      // м'ячик місця не має: просто кладемо його й переносимо «власність» між клітками
+      if (t.ce !== d.from) {
+        d.from.cage.owned.splice(d.from.cage.owned.indexOf('ball'), 1)
+        t.ce.cage.owned.push('ball')
+      }
+      t.ce.toy.position.set(t.at.x, 0.34, t.at.z)
+      t.ce.toyVel.set(0, 0, 0)
+      t.ce.toy.visible = true
+    } else {
+      moveItem(d.from.cage, t.ce.cage, id, t.at)
+      syncArea(d.from)
+      if (t.ce !== d.from) syncArea(t.ce)
+    }
+    // хто бігав у колесі чи спав у хатці, яку забрали, — шукає собі інше заняття
+    const kinds = USES[id] ?? []
+    for (const pe of pets.values()) {
+      if ((pe.ce === d.from || pe.ce === t.ce) && kinds.includes(pe.brain.act.kind)) pe.brain.decide()
+    }
+    sound.play('plop')
+    if (t.ce !== d.from) {
+      ui.toast(t.ce === room ? `${heldIcon(id)} ${def.name} — на підлозі квартири, для тих, хто на вигулі`
+        : `${heldIcon(id)} ${def.name} — у клітці №${t.ce.cage.slot + 1}`)
+      ui.refresh()
+    }
+    save()
+  }
+
   /** меблі й підлога квартири та столи з клітками (без тваринок, котика і їжі) */
   function aptSolids() {
     const list = apt.root.children.filter((c) => c !== apt.inner && c !== apt.poops)
@@ -596,14 +952,45 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   /** котячі миски: їжа — клік поруч, вода — глечиком */
   const nearCatBowl = (p: { x: number; z: number }) => Math.hypot(local.x - p.x, local.z - p.z) < 2.2
 
+  /** куди лягає їжа: полиця клітки, диван, ліжко, стіл — те, що під курсором і найближче до камери */
+  const fp = new THREE.Plane(), fv = new THREE.Vector3(), fw = new THREE.Vector3()
+  function foodSpot(): { ce: CageEnt; x: number; z: number; lvl: number; y: number } | null {
+    let best: { ce: CageEnt; x: number; z: number; lvl: number; y: number; d: number } | null = null
+    // полиці кліток: промінь до площини кожної полиці
+    for (const ce of cages.values()) {
+      const v = viewOf(ce)
+      v.levels.forEach((L, lvl) => {
+        if (lvl === 0) return
+        fv.set(0, L.y, 0)
+        v.root.localToWorld(fv)
+        fp.set(new THREE.Vector3(0, 1, 0), -fv.y)
+        if (!ray.ray.intersectPlane(fp, fw)) return
+        const d = ray.ray.origin.distanceTo(fw)
+        const q = v.root.worldToLocal(fw.clone())
+        if (!inRect(L, q.x, q.z) || (best && best.d < d)) return
+        best = { ce, x: q.x, z: q.z, lvl, y: L.y, d }
+      })
+    }
+    if (!curCe) return best
+    // дно клітки чи підлога квартири під курсором — якщо полиця його не затуляє
+    const d0 = ray.ray.origin.distanceTo(cursor)
+    if (best && (best as { d: number }).d < d0) return best
+    if (curCe === room) {
+      // меблі в квартирі: поверхня, на яку показує курсор
+      const i = apt.levels.findIndex((L, k) => k > 0 && inRect(L, local.x, local.z) && Math.abs(L.y - local.y) < 1.2)
+      if (i > 0) return { ce: room, x: local.x, z: local.z, lvl: i, y: apt.levels[i].y }
+    }
+    return { ce: curCe, x: local.x, z: local.z, lvl: 0, y: 0 }
+  }
+
   function dropFood() {
     const id = ui.food
     if (!curCe || ui.count(id) <= 0) return
     if (curCe === room && nearCatBowl(CAT_BOWL)) {
-      if (s.cat.bowl > 90) return ui.toast('Миска котика й так повна')
-      s.cat.bowl = 100
+      if (s.catBowls.bowl > 90) return ui.toast('Котяча миска й так повна')
+      s.catBowls.bowl = 100
       sound.play('crunch')
-      return ui.toast(`🐟 Насипала котячого корму. ${s.cat.name} задоволений`)
+      return ui.toast(s.cats.length ? `🐟 Насипала котячого корму. ${s.cats.map((c) => c.name).join(', ')} задоволені` : '🐟 Насипала котячого корму — котика ще нема, купи в магазині')
     }
     const c = curCe.cage
     if (curCe !== room) {
@@ -615,28 +1002,107 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
         return ui.toast('🌾 Сінницю поповнено')
       }
     }
-    if (curCe.foods.length >= 8) return ui.toast('На підлозі вже забагато їжі')
+    const at = foodSpot()
+    if (!at) return
+    if (at.ce.foods.length >= 8) return ui.toast('Тут уже забагато їжі')
     useFood(id)
     const mesh = foodMesh(id)
-    mesh.position.set(local.x, 0, local.z)
+    mesh.position.set(at.x, at.y, at.z)
     mesh.rotation.y = Math.random() * Math.PI
-    curCe.view.inner.add(mesh)
-    curCe.foods.push({ id, x: local.x, z: local.z, mesh })
+    at.ce.view.inner.add(mesh)
+    at.ce.foods.push({ id, x: at.x, z: at.z, mesh, ...(at.lvl ? { lvl: at.lvl } : {}) })
   }
+
+  // ---- совок: збирає какульки й залишки їжі в себе, а висипають його в смітник (або, якщо промахнулися, — на підлогу)
+  let fullWarned = 0
+  let lastScoopDown = 0
+  let lastScoopAt = { x: 1e4, z: 1e4 }
+  let lastScoopGot = false
+  const nearBin = () => curCe === room && Math.hypot(local.x - TRASH.x, local.z - TRASH.z) < 2.6
 
   function scoopAt() {
     if (!curCe) return
-    const c = curCe.cage
+    if (nearBin()) return emptyScoop()
+    const c = curCe.cage, bag = s.scoop!
+    const full = () => scoopLoad(s) >= SCOOP_CAP
+    let warn = false
     for (let i = c.poops.length - 1; i >= 0; i--) {
       const p = c.poops[i]
-      if (Math.hypot(p.x - local.x, p.z - local.z) < 0.6) {
-        c.poops.splice(i, 1)
-        curCe.view.poops.remove(curCe.view.poops.children[i])
-        s.coins += 2
-        c.dirt = clamp(c.dirt - 2)
-        goal('scoop')
-      }
+      if (Math.hypot(p.x - local.x, p.z - local.z) >= 0.6) continue
+      if (full()) { warn = true; break }
+      c.poops.splice(i, 1)
+      curCe.view.poops.remove(curCe.view.poops.children[i])
+      bag.poops++
+      c.dirt = clamp(c.dirt - 2)
     }
+    // залишки їжі, яку ніхто не їсть (каша-малаша), — теж у совок
+    for (let i = curCe.foods.length - 1; i >= 0; i--) {
+      const f = curCe.foods[i]
+      if (Math.hypot(f.x - local.x, f.z - local.z) >= 0.7) continue
+      if (full()) { warn = true; break }
+      curCe.foods.splice(i, 1)
+      curCe.view.inner.remove(f.mesh)
+      bag.food.push(f.id)
+    }
+    if (warn && performance.now() - fullWarned > 4000) {
+      fullWarned = performance.now()
+      ui.toast('🧹 Совок повний! Висип його в смітник 🗑️ у кутку вітальні біля кліток')
+    }
+    ui.scoopLoad(scoopLoad(s), SCOOP_CAP)
+  }
+
+  /** висипати в смітник: за какульки — монети й завдання */
+  function emptyScoop() {
+    const bag = s.scoop!
+    if (!scoopLoad(s)) return
+    const n = bag.poops
+    if (n) {
+      s.coins += 2 * n
+      goal('scoop', n)
+    }
+    const food = bag.food.length
+    s.scoop = { poops: 0, food: [] }
+    apt.openBin()
+    sound.play('plop')
+    ui.toast(`🗑️ Висипано${n ? `: какульок ${n} (+${2 * n} 🪙)` : ''}${food ? `${n ? ',' : ':'} залишків їжі ${food}` : ''}`)
+    ui.scoopLoad(0, SCOOP_CAP)
+    save()
+  }
+
+  /** подвійний клік совком не над смітником — усе висипається на підлогу. Доведеться прибирати знову */
+  function spillScoop() {
+    if (!curCe || !scoopLoad(s)) return
+    const bag = s.scoop!, ce = curCe
+    // лягає на ту поверхню, куди клікнули: дно клітки (не за ґратами) або стіл, меблі, підлога квартири
+    const L = ce === room ? null : ce.view.levels[0]
+    const y = ce === room && local.y > 0.3 ? local.y : 0
+    const spot = () => {
+      let x = local.x + (Math.random() - 0.5) * 1.6, z = local.z + (Math.random() - 0.5) * 1.6
+      if (L) {
+        x = THREE.MathUtils.clamp(x, L.minX + 0.3, L.maxX - 0.3)
+        z = THREE.MathUtils.clamp(z, L.minZ + 0.3, L.maxZ - 0.3)
+      }
+      return y ? { x, z, y } : { x, z }
+    }
+    for (let i = 0; i < bag.poops; i++) {
+      const p = spot()
+      ce.cage.poops.push(p)
+      addPoopMesh(ce.view, p)
+    }
+    // на меблях квартири — їжа на їхньому «поверсі»: дістане той, хто туди залазить
+    const lvl = y ? apt.levels.findIndex((L, k) => k > 0 && inRect(L, local.x, local.z) && Math.abs(L.y - y) < 1.2) : -1
+    for (const id of bag.food) {
+      const p = spot()
+      const mesh = foodMesh(id)
+      mesh.position.set(p.x, y, p.z)
+      ce.view.inner.add(mesh)
+      ce.foods.push({ id, x: p.x, z: p.z, mesh, ...(lvl > 0 ? { lvl } : {}) })
+    }
+    s.scoop = { poops: 0, food: [] }
+    sound.play('plop')
+    ui.toast('🙈 Ой, висипалось! Збери знову й неси в смітник 🗑️')
+    ui.scoopLoad(0, SCOOP_CAP)
+    save()
   }
 
   canvas.addEventListener('pointermove', locate)
@@ -655,9 +1121,21 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       ui.renderPets(true)
       ui.refresh()
     }
-    if (ui.tool === 'scoop') scoopAt()
+    if (ui.tool === 'scoop') {
+      // висипати — подвійний клік у те саме порожнє місце (швидко збирати какульки одну за одною можна спокійно)
+      const now = performance.now(), before = scoopLoad(s)
+      const same = Math.hypot(local.x - lastScoopAt.x, local.z - lastScoopAt.z) < 0.6
+      if (now - lastScoopDown < 350 && same && !lastScoopGot && !nearBin()) spillScoop()
+      else scoopAt()
+      lastScoopGot = scoopLoad(s) !== before
+      lastScoopDown = now
+      lastScoopAt = { x: local.x, z: local.z }
+    }
+    // рукою ✋ чи 🫳 повз тваринку — взяти предмет, щоб переставити
+    const took = canTakeItem() && startDrag()
+    if (took) grabPet = null
     // перекинутий вазон — підняти
-    if (ui.tool === 'hand' && !hover && !overCat) {
+    if (!took && ui.tool === 'hand' && !hover && !overCat) {
       const i = apt.plants.findIndex((pl) => pl.down && ray.intersectObject(pl.pivot, true).length > 0)
       if (i >= 0) {
         apt.raise(i)
@@ -681,6 +1159,10 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   const release = (e: PointerEvent) => {
     if (!pressed || e.button > 0) return
     pressed = false
+    if (drag) {
+      if (e.type === 'pointerup') endDrag()
+      else { const d = drag; drag = null; world.scene.remove(d.ghost); d.src.visible = true }
+    }
     if (e.type === 'pointerup' && ui.tool === 'food' && performance.now() - pressAt < 300) dropFood()
   }
   canvas.addEventListener('pointerup', release)
@@ -708,7 +1190,8 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
 
   function updateBall(ce: CageEnt, dt: number) {
     const toy = ce.toy
-    toy.visible = ce.cage.owned.includes('ball')
+    // м'ячик у руці не котиться і не видно його на старому місці
+    toy.visible = ce.cage.owned.includes('ball') && drag?.src !== toy
     if (!toy.visible) return
     const p = toy.position
     for (const pe of petsOf(ce)) {
@@ -856,6 +1339,8 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       if (kind === 'cuddle' || kind === 'sniff') say(baby ? 'baby' : 'talk', 3)
       if (kind === 'spar') say('spar', 2)
       if (kind === 'ball') say('toy', 3)
+      // зірвалася зі стінки — гуп і писк
+      if (kind === 'flop') { sound.play('bonk', 0, vol * 0.5); say(baby ? 'baby' : 'squeak', 1, () => sound.play('squeak', 1, vol)) }
       if (pe.lastKind === 'poop') sound.play('plop', 0, vol)
       pe.lastKind = kind
     }
@@ -899,55 +1384,88 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     if (pe.ce === room && kind !== 'held') goal('roam', dt)
   }
 
-  function updateCat(dt: number) {
+  const catCarry = new THREE.Vector3()
+  function updateCats(dt: number) {
     const inRoom = curCe === room
-    cat.update(dt, {
-      x: inRoom ? local.x : 1e4, z: inRoom ? local.z : 1e4, y: inRoom ? local.y : 0, speed, inRoom,
-      tool: ui.tool, pressed, overCat,
-    })
-    const catVol = loudness(room, cat.x, cat.z)
-    if (cat.kind === 'petted' && speed > 0.3 && speed < 7) {
-      goal('pet', dt)
-      if (!sound.catVoice('purr', catVol, 1.8)) sound.play('purr', 0.9, catVol)
-    }
-    if (cat.phase === 'do' && catVol > 0.05) {
-      if (cat.kind === 'eat') sound.catVoice('eat', catVol, 3)
-      if (cat.kind === 'drink') sound.catVoice('drink', catVol, 3)
-      if (cat.kind === 'beg') sound.catVoice('meow', catVol, 4)
-    }
-    if (cat.kind !== catKind) {
-      if (cat.kind === 'play' || (cat.kind === 'idle' && Math.random() < 0.15)) sound.catVoice('meow', catVol * 0.8, 6)
-      if (cat.kind === 'sit' && Math.random() < 0.2) sound.catVoice('scratch', catVol, 20)
-      if (cat.kind === 'beg') {
-        if (!sound.catVoice('meow', catVol, 2)) sound.play('meow', 2, catVol)
-        ui.toast(`🐱 ${s.cat.name} нявчить біля мисок: ${s.cat.bowl <= 3 ? 'насип корму (клік їжею біля миски)' : 'налий води глечиком'}`)
+    // точка під курсором у квартирі — і над кліткою теж (туди несуть котика на руках)
+    const carry = inside && apt.local(cursor, catCarry) ? { x: catCarry.x, z: catCarry.z, y: catCarry.y } : undefined
+    // час іде: кошенята ростуть, кішечка виношує котят
+    for (const b of catLife(s, dt)) {
+      const mom = catEnts.get(b.mom.id)!.brain
+      for (const k of b.kittens) addCat(k, { x: mom.x + Math.random() * 2 - 1, z: mom.z + Math.random() * 2 - 1 })
+      if (b.kittens.length) {
+        sound.catVoice('meow', 1, 1)
+        ui.toast(`🐱 ${b.mom.name} привела кошенят: ${b.kittens.map((k) => `${k.name} ${sexIcon(k)}`).join(', ')}!`)
+        ui.refresh()
+        save()
       }
-      catKind = cat.kind
     }
-    // гра з малечею: котик у «поклоні», тваринка з цікавістю дивиться на нього
-    const buddy = cat.kind === 'play' && cat.phase === 'do' ? cat.buddy : null
-    if (buddy) {
-      if (buddy.free) buddy.face(cat.x, cat.z, dt)
-      buddy.p.stats.fun = clamp(buddy.p.stats.fun + 2.5 * dt)
-      buddy.fear = 0
-      if (!playWarned.has(buddy.p.id)) {
-        playWarned.add(buddy.p.id)
-        ui.toast(`😺 ${s.cat.name} грається з ${buddy.p.name}. Котик добрий — він нікого не скривдить`)
-        if (!sound.catVoice('meow', catVol)) sound.play('meow', 0, catVol)
+    for (const ce of catEnts.values()) {
+      const { cat: c, brain: cat, model } = ce
+      const mine = catHover === ce
+      cat.update(dt, {
+        x: inRoom ? local.x : 1e4, z: inRoom ? local.z : 1e4, y: inRoom ? local.y : 0, speed, inRoom,
+        // з предметом у руці котика не дражнимо
+        tool: drag ? 'carry' : ui.tool, pressed: pressed && (mine || cat.kind === 'held' || !overCat), overCat: mine, carry,
+      })
+      if (cat.kind === 'held' && !sound.catVoice('purr', 1, 2.5)) sound.play('purr', 1.2, 0.7)
+      const catVol = loudness(room, cat.x, cat.z)
+      if (cat.kind === 'petted' && speed > 0.3 && speed < 7) {
+        goal('pet', dt)
+        if (!sound.catVoice('purr', catVol, 1.8)) sound.play('purr', 0.9, catVol)
       }
+      if (cat.phase === 'do' && catVol > 0.05) {
+        if (cat.kind === 'eat') sound.catVoice('eat', catVol, 3)
+        if (cat.kind === 'drink') sound.catVoice('drink', catVol, 3)
+        if (cat.kind === 'beg') sound.catVoice('meow', catVol, 4)
+      }
+      if (cat.kind !== ce.kind) {
+        if (cat.kind === 'play' || (cat.kind === 'idle' && Math.random() < 0.15)) sound.catVoice('meow', catVol * (isKitten(c) ? 0.5 : 0.8), 6)
+        if (cat.kind === 'sit' && Math.random() < 0.2) sound.catVoice('scratch', catVol, 20)
+        if (cat.kind === 'beg') {
+          if (!sound.catVoice('meow', catVol, 2)) sound.play('meow', 2, catVol)
+          ui.toast(`🐱 ${c.name} нявчить біля мисок: ${s.catBowls.bowl <= 3 ? 'насип корму (клік їжею біля миски)' : 'налий води глечиком'}`)
+        }
+        ce.kind = cat.kind
+      }
+      // гра з малечею: котик у «поклоні», тваринка з цікавістю дивиться на нього
+      let buddy = cat.kind === 'play' && cat.phase === 'do' ? cat.buddy : null
+      // котик пристав: несмілива тваринка може злякатися й тікати від нього
+      if (buddy && ce.playWith !== buddy.p.id) {
+        ce.playWith = buddy.p.id
+        if (buddy.catScare(cat.x, cat.z)) {
+          ui.toast(`😱 ${buddy.p.name} злякалась котика ${c.name} і тікає! ${c.name} не наздоганяє — відійде`)
+          sound.play('squeak', 1, catVol)
+          cat.backOff()
+          buddy = null
+        }
+      }
+      if (!buddy && cat.kind !== 'play') ce.playWith = null
+      if (buddy) {
+        if (buddy.free) buddy.face(cat.x, cat.z, dt)
+        buddy.p.stats.fun = clamp(buddy.p.stats.fun + 2.5 * dt)
+        buddy.fear = 0
+        if (!playWarned.has(buddy.p.id)) {
+          playWarned.add(buddy.p.id)
+          ui.toast(`😺 ${c.name} грається з ${buddy.p.name}. Котики добрі — нікого не скривдять`)
+          if (!sound.catVoice('meow', catVol)) sound.play('meow', 0, catVol)
+        }
+      }
+      model.root.position.set(cat.x, cat.y, cat.z)
+      model.root.rotation.y = cat.heading
+      model.root.scale.setScalar(catScale(c))
+      model.setBubble(cat.icon() ?? (c.pregnancy && catPregnancy(c) > 0.6 ? '🤰' : null))
+      model.animate(dt, { action: cat.anim(), speed: cat.speed, t, pitch: cat.pitch })
     }
     apt.tick(dt)
-    catModel.root.position.set(cat.x, cat.y, cat.z)
-    catModel.root.rotation.y = cat.heading
-    catModel.setBubble(cat.icon())
-    catModel.animate(dt, { action: cat.anim(), speed: cat.speed, t, pitch: cat.pitch })
-    apt.setCatBowls(s.cat.bowl, s.cat.water)
+    apt.setCatBowls(s.catBowls.bowl, s.catBowls.water)
   }
 
   function step(dt: number) {
     t += dt
     world.moveTick(dt)
     updateCursor()
+    dragTick()
     const raw = prev.distanceTo(cursor) / dt
     speed += (Math.min(raw, 40) - speed) * (1 - Math.exp(-10 * dt))
     if (pressed && ui.tool === 'scoop' && curCe) {
@@ -956,7 +1474,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     }
     if (pressed && ui.tool === 'water' && curCe) {
       if (curCe === room) {
-        if (nearCatBowl(CAT_WATER)) s.cat.water = clamp(s.cat.water + 40 * dt)
+        if (nearCatBowl(CAT_WATER)) s.catBowls.water = clamp(s.catBowls.water + 40 * dt)
       } else {
         const dr = viewOf(curCe).eq.drinker.position
         if (Math.hypot(local.x - dr.x, local.z - dr.z) < 1.2) curCe.cage.water = clamp(curCe.cage.water + 40 * dt)
@@ -999,7 +1517,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     for (const ce of areas()) separate(ce)
     births()
     placeBlurs()
-    updateCat(dt)
+    updateCats(dt)
 
     const sel = pets.get(s.selected) ?? pets.values().next().value!
     let selEmotion = sel.brain.emotion()
@@ -1047,6 +1565,11 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       const host = (heldPe.brain.heldOver ?? heldPe.ce.view) as AreaView
       handAt.set(heldPe.brain.x, heldPe.brain.y, heldPe.brain.z).add(host.root.position)
     }
+    if (drag) handAt.copy(drag.ghost.position).setY(drag.ghost.position.y + 0.6)
+    // котик на руках — рука тримає його
+    const heldCat = [...catEnts.values()].find((c) => c.brain.kind === 'held')?.brain
+    if (heldCat) handAt.set(heldCat.x, heldCat.y + 0.6, heldCat.z).add(apt.root.position)
+    hand.scoopFill(scoopLoad(s) / SCOOP_CAP)
     hand.update(dt, handAt, ui.tool, ui.tool === 'food' && ui.count(ui.food) > 0 ? ui.food : null, pressed, t, world.view)
 
     if ((slowIn -= dt) <= 0) {
@@ -1117,7 +1640,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   addEventListener('pagehide', save)
 
   const game: Game = {
-    s, pets, cages, world, ui, cat,
+    s, pets, cages, world, ui, cats: () => [...catEnts.values()].map((c) => c.brain),
     forceMeet(aId, bId, what) {
       const a = pets.get(aId)!, b = pets.get(bId)!
       if (what === 'mate') conceive(a.pet.sex === 'f' ? a.pet : b.pet, a.pet.sex === 'f' ? b.pet : a.pet)

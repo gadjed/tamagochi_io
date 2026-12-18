@@ -145,6 +145,7 @@ export class PetModel {
   private body = new THREE.Group()
   /** тулуб разом із лапками — для рухів усім тілом */
   private whole = new THREE.Group()
+  private topY = 0.8
   private head = new THREE.Group()
   private legs: THREE.Object3D[] = []
   private ears: THREE.Object3D[] = []
@@ -422,6 +423,9 @@ export class PetModel {
     this.root.add(this.whole)
     this.root.rotation.order = 'YXZ'
 
+    // висота спинки: на скільки підняти, коли лежить догори лапками
+    this.topY = new THREE.Box3().setFromObject(this.whole).max.y / (this.root.scale.y || 1)
+
     this.hitbox = new THREE.Mesh(
       new THREE.SphereGeometry(P.hit, 12, 10),
       new THREE.MeshBasicMaterial({ visible: false }),
@@ -528,7 +532,7 @@ export class PetModel {
     b.rotation.set(0, 0, 0)
     b.scale.set(1, 1, 1)
     this.whole.position.y = 0
-    this.whole.rotation.y = 0
+    this.whole.rotation.set(0, 0, 0)
     this.head.position.copy(this.headBase)
     this.head.rotation.set(0, 0, 0)
 
@@ -579,6 +583,33 @@ export class PetModel {
       case 'idle':
         this.head.rotation.y = Math.sin(st.t * 1.1) * 0.5
         break
+      case 'scale': {
+        // дереться по ґратах: тіло стовпчиком, передні лапки по черзі чіпляються вище
+        b.rotation.x = -1.35
+        b.position.y = 0.45
+        this.legs.forEach((leg, i) => {
+          const base = leg.userData.base as THREE.Vector3
+          const reach = Math.sin(st.t * 9 + i * Math.PI)
+          if (i < 2) {
+            leg.position.set(base.x * 0.9, 1.15 + reach * 0.12, base.z + 0.2)
+            leg.rotation.x = -1.9 + reach * 0.2
+          } else leg.rotation.x = 0.5 + Math.max(0, reach) * 0.4
+        })
+        this.head.rotation.x = -0.35
+        break
+      }
+      case 'flop':
+      case 'rollover': {
+        // на спинці: живіт догори, лапки дриґаються в повітрі; rollover — перевертається назад
+        const k = st.action === 'flop' ? Math.min(1, st.actT / 0.25) : 1 - Math.min(1, st.actT / 0.5)
+        this.whole.rotation.z = Math.PI * k * (st.action === 'flop' ? 1 : -1)
+        this.whole.position.y = this.topY * Math.sin(k * Math.PI / 2)
+        if (st.action === 'flop') {
+          this.legs.forEach((leg, i) => { leg.rotation.x = Math.sin(st.t * 16 + i * 1.7) * 0.7 })
+          this.head.rotation.x = Math.sin(st.t * 3) * 0.2
+        }
+        break
+      }
       case 'gnaw': {
         // стоїть на задніх лапках, тримається за ґрати й гризе, мотаючи головою
         b.rotation.x = -0.85
@@ -688,7 +719,8 @@ export class PetModel {
       this.lastAction = st.action
     }
     this.flashT = Math.max(0, this.flashT - dt)
-    const show = social !== null || ALERT.has(e) || e === 'loved' || this.flashT > 0
+    // спить — 😴 видно весь час, щоб не будити й не гадати, чому лежить
+    const show = social !== null || ALERT.has(e) || e === 'loved' || e === 'sleeping' || this.flashT > 0
     this.setBubble(social ?? EMOTIONS[e].icon)
     this.bubble.visible = st.action !== 'mate' && show
     this.bubble.position.y = this.bubbleY + Math.sin(st.t * 2) * 0.07
