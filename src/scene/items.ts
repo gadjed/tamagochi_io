@@ -95,19 +95,19 @@ function hutMesh() {
   return g
 }
 
-/** гамак-навіс для свинок: тканина між чотирма стійками, під нею — затишна тінь */
+/** гамак-люлька для свинок: тканина низько між чотирма стійками — свинка застрибує в неї і лежить у провисанні */
 function hammockMesh() {
   const g = new THREE.Group()
   const post = mat(0xadb5bd, 0.4)
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) g.add(at(cyl(post, 0.04, 0.04, 1.6), sx * 1.0, 0.8, sz * 0.65))
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) g.add(at(cyl(post, 0.04, 0.04, 1.0), sx * 1.0, 0.5, sz * 0.65))
   const cloth = mat(0xf06595, 0.95)
   cloth.side = THREE.DoubleSide
-  // провисла тканина: половинка циліндра донизу — широка між стійками (z) і злегка провисає (y)
+  // провисла тканина: половинка циліндра донизу — широка між стійками (z) і провисає (y): краї ~0.75, низ ~0.45
   const sag = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.66, 2.0, 18, 1, true, Math.PI, Math.PI), cloth)
   sag.rotation.z = Math.PI / 2
   sag.scale.set(0.45, 1, 1)
   sag.castShadow = true
-  g.add(at(sag, 0, 1.55, 0))
+  g.add(at(sag, 0, 0.75, 0))
   return g
 }
 

@@ -524,12 +524,12 @@ describe('предмети до вподоби', () => {
       view.sync()
       const brains = brainsFor(s, view, [s.pets[0].id])
       const kinds: Record<string, number> = {}
-      const sleeps: { x: number; z: number; lvl: number }[] = []
+      const sleeps: { x: number; z: number; lvl: number; y: number }[] = []
       for (let i = 0; i < 24000; i++) {
         tick(view, brains, 0.05)
         const b = brains[0]
         kinds[b.act.kind] = (kinds[b.act.kind] ?? 0) + 1
-        if (b.act.kind === 'sleep' && b.act.phase === 'do' && i % 20 === 0) sleeps.push({ x: b.x, z: b.z, lvl: b.lvl })
+        if (b.act.kind === 'sleep' && b.act.phase === 'do' && i % 20 === 0) sleeps.push({ x: b.x, z: b.z, lvl: b.lvl, y: b.y })
         // у другій половині — втомлюється: побачимо, де спить
         if (i === 12000 || i === 18000) b.p.stats.energy = Math.min(b.p.stats.energy, 25)
       }
@@ -541,12 +541,15 @@ describe('предмети до вподоби', () => {
     view.cage.owned.push(id)
   }
 
-  it('свинка не помічає колеса, а спить під гамаком', () => {
+  it('свинка не помічає колеса, а застрибує в гамак і спить у тканині', () => {
     const r = live('guinea', (v) => { add(v, 'wheel'); add(v, 'hammock') }, 61)
     expect(r.kinds.wheel ?? 0).toBe(0)
     const h = r.view.spots.hammock
     expect(r.sleeps.length).toBeGreaterThan(0)
-    expect(r.sleeps.filter((p) => Math.hypot(p.x - h.x, p.z - h.z) < 1).length / r.sleeps.length).toBeGreaterThan(0.5)
+    const inH = r.sleeps.filter((p) => Math.hypot(p.x - h.x, p.z - h.z) < 1)
+    expect(inH.length / r.sleeps.length).toBeGreaterThan(0.5)
+    // лежить саме в гамаку: піднята над підлогою на висоту тканини (~0.45)
+    expect(inH.filter((p) => p.y > 0.3).length / inH.length).toBeGreaterThan(0.7)
   })
 
   it("хом'як бігає в колесі й спить на лежанці на полиці", () => {

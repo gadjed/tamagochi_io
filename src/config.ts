@@ -217,6 +217,8 @@ export function cageDims(size: number, tiered = false): Dims {
   return { halfW: CAGE_W[Math.max(0, Math.min(2, size))], halfD: CAGE_D, height: tiered ? CAGE_H_TIERED : CAGE_H }
 }
 
+/** висота тканини гамака в провисанні: туди застрибує свинка і лежить у ньому */
+export const HAMMOCK_REST_Y = 0.45
 /** як далеко від краю дна висить настінна річ (сінниця) */
 export const WALL_GAP = 0.35
 /** півширини сінниці вздовж стінки */
