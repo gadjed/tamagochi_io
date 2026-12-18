@@ -200,7 +200,12 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   function addGear(id: CatGear) {
     const it: DecorItem = { id: Math.max(0, ...apt.decor.map((d) => d.id)) + 1, kind: id, x: 0, z: 0, lvl: 0 }
     const A = apt.area
-    const at = freeFloorSpot(apt.surfaces, apt.decor, it, GEAR_SPOT[id], (x, z, r) => !!A.blocked?.(x, z, r, 0))
+    // фонтанчик і автокормушка ЗАМІНЮЮТЬ миски: стають просто на їхнє місце (якщо воно вільне)
+    const bowl = id === 'fountain' ? CAT_WATER : id === 'feeder' ? CAT_BOWL : null
+    const bowlFree = !bowl || !apt.decor.some((d) => Math.hypot(d.x - bowl.x, d.z - bowl.z) < 1.2)
+    const at = bowl && bowlFree
+      ? { x: bowl.x, z: bowl.z, lvl: 0 }
+      : freeFloorSpot(apt.surfaces, apt.decor, it, GEAR_SPOT[id], (x, z, r) => !!A.blocked?.(x, z, r, 0))
     if (!at) return false
     Object.assign(it, at)
     apt.addDecor(it)
@@ -1029,7 +1034,8 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   function dropFood() {
     const id = ui.food
     if (!curCe || ui.count(id) <= 0) return
-    if (curCe === room && nearCatBowl(CAT_BOWL)) {
+    // автокормушка замінила миску — тоді клік їжею біля неї поповнює запас (нижче), а не миску
+    if (curCe === room && nearCatBowl(CAT_BOWL) && !apt.decor.some((d) => d.kind === 'feeder')) {
       if (s.catBowls.bowl > 90) return ui.toast('Котяча миска й так повна')
       s.catBowls.bowl = 100
       sound.play('crunch')
@@ -1613,7 +1619,8 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     }
     if (pressed && ui.tool === 'water' && curCe) {
       if (curCe === room) {
-        if (nearCatBowl(CAT_WATER)) s.catBowls.water = clamp(s.catBowls.water + 40 * dt)
+        // фонтанчик замінив поїлку і тримає воду сам — глечик тут непотрібний
+        if (!apt.decor.some((d) => d.kind === 'fountain') && nearCatBowl(CAT_WATER)) s.catBowls.water = clamp(s.catBowls.water + 40 * dt)
       } else {
         const dr = viewOf(curCe).eq.drinker.position
         if (Math.hypot(local.x - dr.x, local.z - dr.z) < 1.2) curCe.cage.water = clamp(curCe.cage.water + 40 * dt)

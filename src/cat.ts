@@ -254,6 +254,16 @@ export class CatBrain {
     return this.home ? this.home.decor.filter((d) => d.kind === kind && d.lvl === 0) : []
   }
 
+  /** де кіт їсть: автокормушка замінила миску — іде до неї (переставив — піде за нею) */
+  private foodSpot() {
+    return this.gear('feeder')[0] ?? CAT_BOWL
+  }
+
+  /** де кіт пʼє: фонтанчик замінив поїлку — пʼє з нього */
+  private waterSpot() {
+    return this.gear('fountain')[0] ?? CAT_WATER
+  }
+
   private toys() {
     return CAT_TOYS.flatMap((k) => this.gear(k))
   }
@@ -453,9 +463,9 @@ export class CatBrain {
         }
         return this.start('walk', { tx, tz })
       }
-      case 'eat': return this.start('eat', { tx: CAT_BOWL.x, tz: CAT_BOWL.z - 2.6, dur: 5 })
-      case 'drink': return this.start('drink', { tx: CAT_WATER.x, tz: CAT_WATER.z - 2.6, dur: 4 })
-      case 'beg': return this.start('beg', { tx: (CAT_BOWL.x + CAT_WATER.x) / 2, tz: CAT_BOWL.z - 3, dur: 8 })
+      case 'eat': { const f = this.foodSpot(); return this.start('eat', { tx: f.x, tz: f.z - 2.6, dur: 5 }) }
+      case 'drink': { const w = this.waterSpot(); return this.start('drink', { tx: w.x, tz: w.z - 2.6, dur: 4 }) }
+      case 'beg': { const f = this.foodSpot(), w = this.waterSpot(); return this.start('beg', { tx: (f.x + w.x) / 2, tz: f.z - 3, dur: 8 }) }
       case 'sleep': {
         // найчастіше — на дивані, ліжку чи кріслі, а не в лежанці
         const soft = home ? home.allPerches().filter((p) => /диван|ліжко|крісло/.test(p.name) && this.nav.free(p.from.x, p.from.z) && !this.occupied(p)) : []
@@ -648,7 +658,8 @@ export class CatBrain {
       }
       case 'eat':
         if (this.phase === 'do') {
-          this.face(CAT_BOWL.x, CAT_BOWL.z, dt)
+          const f = this.foodSpot()
+          this.face(f.x, f.z, dt)
           const k = Math.min(this.env.bowls.bowl, 14 * dt)
           this.env.bowls.bowl -= k
           st.satiety = clamp(st.satiety + k * 1.2)
@@ -661,7 +672,8 @@ export class CatBrain {
         break
       case 'drink':
         if (this.phase === 'do') {
-          this.face(CAT_WATER.x, CAT_WATER.z, dt)
+          const w = this.waterSpot()
+          this.face(w.x, w.z, dt)
           const k = Math.min(this.env.bowls.water, 12 * dt)
           this.env.bowls.water -= k
           st.hydration = clamp(st.hydration + k * 1.5)
@@ -692,7 +704,8 @@ export class CatBrain {
       }
       case 'beg':
         if (this.phase === 'do') {
-          this.face(CAT_BOWL.x, CAT_BOWL.z, dt)
+          const f = this.foodSpot()
+          this.face(f.x, f.z, dt)
           if (this.env.bowls.bowl > 3 || this.env.bowls.water > 3 || this.t > this.dur) this.decide()
         }
         break

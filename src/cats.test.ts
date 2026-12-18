@@ -4,7 +4,7 @@ import {
   CAT_ADULT, CAT_MAX, FEEDER_STOCK, canMate, catLife, catScale, conceiveCat, isKitten, makeCat, robotTarget, tickCatTech,
 } from './cats'
 import type { DecorItem } from './decor'
-import { Apartment } from './scene/apartment'
+import { Apartment, CAT_BOWL } from './scene/apartment'
 import { migrate, newGame, type Save } from './state'
 
 function withRandom<T>(seed: number, fn: () => T): T {
@@ -158,6 +158,40 @@ describe('котики', () => {
     const r4 = live(s4, [], 600, {}, true)
     expect(r4.events.some((e) => e.kind === 'poop')).toBe(false)
     expect(s4.cats[0].stats.bowel ?? 0).toBe(0)
+  }))
+
+  it('автокормушка і фонтанчик замінюють миски: кіт їсть із автокормушки, а миски ховаються', () => withRandom(41, () => {
+    const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    s.cats.push(makeCat(s.nextId++, Math.random, 'm'))
+    const apt = new Apartment()
+    apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+    const feeder: DecorItem = { id: 1, kind: 'feeder', x: 18, z: 25, lvl: 0 }
+    const fountain: DecorItem = { id: 2, kind: 'fountain', x: 40, z: 20, lvl: 0 }
+    apt.setDecor([feeder, fountain])
+    // миска з кормом замінені автокормушкою, поїлка — фонтанчиком: їх не видно
+    apt.setCatBowls(50, 50)
+    expect(apt.foodStation.visible).toBe(false)
+    expect(apt.waterStation.visible).toBe(false)
+    // без техніки миски знову видимі
+    apt.setDecor([])
+    apt.setCatBowls(50, 50)
+    expect(apt.foodStation.visible).toBe(true)
+    expect(apt.waterStation.visible).toBe(true)
+    apt.setDecor([feeder, fountain])
+    // голодний кіт іде їсти саме до автокормушки, а не до звичайної миски
+    s.catBowls.bowl = 100
+    s.cats[0].stats.satiety = 30
+    const cat = new CatBrain(s.cats[0], { place: apt, bowls: s.catBowls, roamers: () => [], cages: () => [] })
+    let ate: { x: number; z: number } | null = null
+    for (let i = 0; i < 12000; i++) {
+      s.catBowls.bowl = 100; s.catBowls.water = 100
+      s.cats[0].stats.bowel = 0
+      cat.update(0.05, noHand)
+      if (cat.kind === 'eat' && cat.phase === 'do') ate = { x: cat.x, z: cat.z }
+    }
+    expect(ate).not.toBeNull()
+    expect(Math.hypot(ate!.x - feeder.x, ate!.z - (feeder.z - 2.6))).toBeLessThan(2.5)
+    expect(Math.hypot(ate!.x - CAT_BOWL.x, ate!.z - CAT_BOWL.z)).toBeGreaterThan(5)
   }))
 })
 

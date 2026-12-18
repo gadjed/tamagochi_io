@@ -134,6 +134,9 @@ export class Apartment implements Place {
   private legsObs: Obstacle[] = []
   catBowl!: THREE.Mesh
   catWater!: THREE.Mesh
+  /** групи мисок: ховаються, коли миску замінила техніка (автокормушка / фонтанчик) */
+  foodStation!: THREE.Group
+  waterStation!: THREE.Group
 
   constructor() {
     this.root.position.y = FLOOR_Y
@@ -747,18 +750,22 @@ export class Apartment implements Place {
     const fb = bowl(0xf76707)
     this.catBowl = at(cyl(mat(0x8f5b34, 0.9), 0.95, 0.85, 0.3), 0, 0.2, 0)
     fb.add(this.catBowl)
+    this.foodStation = fb
     this.add(at(fb, CAT_BOWL.x, 0, CAT_BOWL.z))
     const wb = bowl(0x4dabf7)
     this.catWater = at(cyl(new THREE.MeshStandardMaterial({ color: 0x3bc9db, roughness: 0.1, transparent: true, opacity: 0.8 }), 0.95, 0.85, 0.3), 0, 0.2, 0)
     wb.add(this.catWater)
+    this.waterStation = wb
     this.add(at(wb, CAT_WATER.x, 0, CAT_WATER.z))
     this.add(at(box(mat(0xffd8a8, 1), 9, 0.05, 4), 32, 0.03, 52.5))
     this.obstacle(CAT_BOWL.x, CAT_BOWL.z, 1.2)
     this.obstacle(CAT_WATER.x, CAT_WATER.z, 1.2)
   }
 
-  /** заповненість мисок котика */
+  /** заповненість мисок котика; автокормушка і фонтанчик ЗАМІНЮЮТЬ миски — тоді їх не видно */
   setCatBowls(food: number, water: number) {
+    this.foodStation.visible = !this.decor.some((d) => d.kind === 'feeder')
+    this.waterStation.visible = !this.decor.some((d) => d.kind === 'fountain')
     this.catBowl.visible = food > 1
     this.catBowl.scale.y = Math.max(0.1, food / 100)
     this.catWater.visible = water > 1
