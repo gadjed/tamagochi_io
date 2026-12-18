@@ -9,8 +9,8 @@ import {
 import { autoPlace, moveItem, placeBlocker, snapWall } from './layout'
 import { DECOR, decorBlocker, defaultDecor, freeFloorSpot, type DecorItem } from './decor'
 import {
-  FEEDER_REFILL, FEEDER_STOCK, GEAR_SPOT, ROBOT_COOL, ROBOT_SPEED, canMate, catLife, catPregnancy, catScale,
-  conceiveCat, isKitten, makeCat, robotTarget, sexIcon, tickCatTech, type CatGear,
+  FEEDER_REFILL, FEEDER_STOCK, GEAR_SPOT, canMate, catLife, catPregnancy, catScale,
+  conceiveCat, isKitten, makeCat, sexIcon, tickCatTech, type CatGear,
 } from './cats'
 import { NavGrid } from './nav'
 import { checkAchievements, describeNews, rollDay, track, type GoalEvent, type GoalNews } from './goals'
@@ -33,6 +33,7 @@ import {
   type Cage, type Cat, type Pet, type Save,
 } from './state'
 import { petIcon, startScreen, UI } from './ui'
+import { driveRobot, poopUnder, ROBOT_SCARE, startRobot, type RobotDrive } from './robot'
 import { grantRestartBonus, markReleaseSeen, needsReleaseModal, promiseRestartBonus, releaseModal, watchServerVersion } from './release'
 import {
   accountModal, createAccount, getAccount, grantAccountBonus, lastPrompted, loadAccount, markPrompted, setAccount,
@@ -1536,16 +1537,10 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     apt.setCatBowls(s.catBowls.bowl, s.catBowls.water)
   }
 
-  // ---- робот-пилосос: їздить квартирою й збирає какулі на підлозі (із лотком працює совок)
-  interface RobotEnt {
-    x: number; z: number; heading: number; cool: number
-    /** де робот «постійно мешкає»: куди повертається між зборами */
-    home: { x: number; z: number }
-    path: { x: number; z: number }[] | null
-    goal: { x: number; z: number } | null
-  }
+  // ---- робот-пилосос: їздить квартирою, як справжній — відскакує від перешкод, збирає какулі, які наїхав, і лякає котиків
+  interface RobotEnt { drive: RobotDrive; home: { x: number; z: number } }
   const robots = new Map<number, RobotEnt>()
-  const robotNav = new NavGrid(apt, 0.7)
+  const robotNav = new NavGrid(apt, 0.6)
   const robotSaid = new Set<string>()
   let feederWarned = false
 
@@ -1556,61 +1551,40 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     for (const d of list) {
       let r = robots.get(d.id)
       if (!r) {
-        r = { x: d.x, z: d.z, heading: 0, cool: 3, home: { x: d.x, z: d.z }, path: null, goal: null }
+        r = { drive: startRobot(d.x, d.z), home: { x: d.x, z: d.z } }
         robots.set(d.id, r)
       }
       // річ переставили (перетягнули чи котик штовхнув): робот опинився на новому місці й продовжує звідти
       if (d.x !== r.home.x || d.z !== r.home.z) {
-        r.x = d.x; r.z = d.z; r.home = { x: d.x, z: d.z }; r.path = null; r.goal = null
+        r.drive = { ...r.drive, x: d.x, z: d.z, spin: null }
+        r.home = { x: d.x, z: d.z }
       }
       // під час перетягування робот «у повітрі» — стоїть
       if (drag?.decor?.id === d.id) continue
-      r.cool = Math.max(0, r.cool - dt)
-      // ціль зникла (совок забрав раніше) — план скасувати
-      if (r.goal && !poops.some((p) => (p.y ?? 0) <= 0.15 && Math.hypot(p.x - r.goal!.x, p.z - r.goal!.z) < 0.5)) {
-        r.goal = null; r.path = null
-      }
-      if (!r.path && !r.goal && r.cool <= 0) {
-        const target = robotTarget(poops, r)
-        if (target) {
-          const path = robotNav.path(r.x, r.z, target.x, target.z)
-          if (path.length) { r.goal = target; r.path = path } else r.cool = 5
+      r.drive = driveRobot(r.drive, dt, (x, z) => robotNav.free(x, z))
+      const { x, z, heading } = r.drive
+      // какуля під колесами — прибрано
+      const i = poopUnder(poops, x, z)
+      if (i >= 0) {
+        room.view.poops.remove(room.view.poops.children[i])
+        poops.splice(i, 1)
+        sound.play('plop', 0, 0.35)
+        if (!robotSaid.has('robot')) {
+          robotSaid.add('robot')
+          ui.toast('🤖 Робот-пилосос зібрав какулю з підлоги! Їздить квартирою сам — совок знадобиться лише для лотка')
         }
+        save()
       }
-      if (r.path?.length) {
-        const w = r.path[0]
-        const dx = w.x - r.x, dz = w.z - r.z
-        const dist = Math.hypot(dx, dz)
-        const stepLen = ROBOT_SPEED * dt
-        if (dist <= Math.max(stepLen, 0.25)) {
-          r.x = w.x; r.z = w.z
-          r.path.shift()
-          if (!r.path.length && r.goal) {
-            const g = r.goal
-            r.goal = null
-            const i = poops.findIndex((p) => (p.y ?? 0) <= 0.15 && Math.hypot(p.x - g.x, p.z - g.z) < 0.8)
-            if (i >= 0) {
-              poops.splice(i, 1)
-              room.view.poops.remove(room.view.poops.children[i])
-              sound.play('plop', 0, 0.35)
-              r.cool = ROBOT_COOL
-              if (!robotSaid.has('robot')) {
-                robotSaid.add('robot')
-                ui.toast('🤖 Робот-пилосос зібрав какулю з підлоги! Їздить квартирою сам — совок знадобиться лише для лотка')
-              }
-              save()
-            } else r.cool = 5
-            // додому далеко — повзе на стоянку
-            const back = robotNav.path(r.x, r.z, r.home.x, r.home.z)
-            if (back.length) r.path = back
-          }
-        } else {
-          r.x += (dx / dist) * stepLen
-          r.z += (dz / dist) * stepLen
-          r.heading = Math.atan2(dx, dz)
+      // котики на підлозі поруч тікають від робота
+      for (const ce of catEnts.values()) {
+        if (Math.hypot(ce.brain.x - x, ce.brain.z - z) > ROBOT_SCARE || !ce.brain.shoo(x, z)) continue
+        if (!robotSaid.has('scare')) {
+          robotSaid.add('scare')
+          ui.toast(`🤖 Робот-пилосос налякав котика ${ce.cat.name}! Котики тікають від нього`)
         }
+        sound.play('squeak', 1, 0.5)
       }
-      apt.poseDecor(d.id, r.x, r.z, r.heading)
+      apt.poseDecor(d.id, x, z, heading)
     }
   }
 

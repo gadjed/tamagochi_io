@@ -151,9 +151,8 @@ export const FOUNTAIN_RATE = 6
 export const FEEDER_STOCK = 1200
 export const FEEDER_RATE = 8
 export const FEEDER_REFILL = 400
-/** робот-пилосос: швидкість і пауза між зборами */
+/** робот-пилосос: швидкість, м/с (поведінка — у robot.ts) */
 export const ROBOT_SPEED = 1.5
-export const ROBOT_COOL = 20
 
 /** котячі технології: фонтанчик тримає поїлку повною; автокормушка повільно перекачує корм із запасу в миску */
 export function tickCatTech(s: Save, dt: number, has: { fountain: boolean; feeder: boolean }) {
@@ -166,16 +165,4 @@ export function tickCatTech(s: Save, dt: number, has: { fountain: boolean; feede
       s.feederStock = stock - k
     }
   }
-}
-
-/** найближча какуля на підлозі для робота-пилососа: у лотку (y > 0.15) і на меблях він не прибирає — те чистять совком */
-export function robotTarget(poops: { x: number; z: number; y?: number }[], from: { x: number; z: number }) {
-  let best: { x: number; z: number } | null = null
-  let bd = Infinity
-  for (const p of poops) {
-    if ((p.y ?? 0) > 0.15) continue
-    const d = Math.hypot(p.x - from.x, p.z - from.z)
-    if (d < bd) { bd = d; best = { x: p.x, z: p.z } }
-  }
-  return best
 }

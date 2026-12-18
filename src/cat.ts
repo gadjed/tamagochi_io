@@ -1058,6 +1058,13 @@ export class CatBrain {
     })
   }
 
+  /** робот-пилосос поруч: котик на підлозі тікає від нього, як від совка; true — тікає */
+  shoo(x: number, z: number): boolean {
+    if (this.perch || this.jumping || ['held', 'flee', 'sleep'].includes(this.kind)) return false
+    this.flee({ x, z, speed: 0, inRoom: true, tool: 'robot', pressed: false, overCat: false })
+    return true
+  }
+
   private flee(h: CatHand) {
     const hx = h.x, hz = h.z
     const run = () => {

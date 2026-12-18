@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { CatBrain, type CatEvent } from './cat'
 import {
-  CAT_ADULT, CAT_MAX, FEEDER_STOCK, canMate, catLife, catScale, conceiveCat, isKitten, makeCat, robotTarget, tickCatTech,
+  CAT_ADULT, CAT_MAX, FEEDER_STOCK, canMate, catLife, catScale, conceiveCat, isKitten, makeCat, tickCatTech,
 } from './cats'
 import type { DecorItem } from './decor'
 import { Apartment, CAT_BOWL } from './scene/apartment'
@@ -309,17 +309,5 @@ describe('котячі технології', () => {
     delete s.feederStock
     migrate(s)
     expect(s.feederStock).toBe(FEEDER_STOCK)
-  })
-
-  it('робот обирає найближчу какулю на підлозі; лоток і меблі — не його справа', () => {
-    const from = { x: 0, z: 0 }
-    expect(robotTarget([], from)).toBe(null)
-    const t = robotTarget([
-      { x: 10, z: 0 },
-      { x: 2, z: 1 },
-      { x: 1, z: 0, y: 0.3 },
-      { x: 0.5, z: 0, y: 3 },
-    ], from)
-    expect(t).toEqual({ x: 2, z: 1 })
   })
 })

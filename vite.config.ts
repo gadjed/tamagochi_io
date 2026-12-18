@@ -51,4 +51,11 @@ function accountsApi(): Plugin {
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(readVersion()) },
   plugins: [versionFile(), accountsApi()],
+  server: {
+    // dev-сервер не віддає файли з каталогу даних (збереження гравців) і серверний код через /@fs/
+    fs: {
+      strict: true,
+      deny: ['.env', '.env.*', '*.{crt,pem,key}', '**/.git/**', '**/data/**', '**/server/**', 'node_modules/.vite/**'],
+    },
+  },
 })
