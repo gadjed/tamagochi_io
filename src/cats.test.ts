@@ -220,6 +220,59 @@ describe('котики', () => {
       }
     }
   }))
+
+  it('дорослі коти влаштовують бійку: стають обличчям до обличчя, бʼюють лапами — і розходяться', () => withRandom(61, () => {
+    const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    s.cats.push(makeCat(s.nextId++, Math.random, 'm'), makeCat(s.nextId++, Math.random, 'm'))
+    const apt = new Apartment()
+    apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+    const brains: CatBrain[] = []
+    const events: CatEvent[] = []
+    for (const c of s.cats) {
+      c.stats.energy = 90
+      const b = new CatBrain(c, {
+        place: apt, bowls: s.catBowls, roamers: () => [], cages: () => [],
+        others: () => brains.filter((x) => x.cat.id !== c.id),
+        event: (e) => events.push(e),
+      })
+      b.x = 30; b.z = 30
+      brains.push(b)
+    }
+    const freeze = () => {
+      s.catBowls.bowl = 100; s.catBowls.water = 100
+      s.cats[0].stats.bowel = 0; s.cats[1].stats.bowel = 0
+    }
+    let fightAt = -1
+    for (let i = 0; i < 30000 && fightAt < 0; i++) {
+      freeze()
+      for (const b of brains) b.update(0.05, noHand)
+      if (events.some((e) => e.kind === 'fight')) fightAt = i
+    }
+    expect(fightAt).toBeGreaterThanOrEqual(0)
+    const [a, b] = brains
+    // у момент бійки обидва стоять обличчям до обличчя й близько одне від одного
+    expect(a.kind).toBe('fight')
+    expect(b.kind).toBe('fight')
+    expect(Math.hypot(a.x - b.x, a.z - b.z)).toBeLessThan(2.6)
+    // поки бʼються: то приглядаються (sit), то вдарили лапою (paw)
+    const anims = new Set<string>()
+    let ended = false
+    for (let i = 0; i < 400; i++) {
+      freeze()
+      for (const c of s.cats) c.stats.energy = Math.max(c.stats.energy, 60)
+      for (const q of brains) { q.update(0.05, noHand); anims.add(q.anim()) }
+      if (a.kind !== 'fight' && b.kind !== 'fight') { ended = true; break }
+    }
+    expect(anims.has('paw')).toBe(true)
+    expect(anims.has('sit')).toBe(true)
+    // бійка скінчилась — і знову одразу не починається: обом дано відпочити
+    expect(ended).toBe(true)
+    for (let i = 0; i < 2000; i++) {
+      freeze()
+      for (const q of brains) q.update(0.05, noHand)
+      expect(events.filter((e) => e.kind === 'fight').length).toBe(1)
+    }
+  }))
 })
 
 describe('котячі технології', () => {

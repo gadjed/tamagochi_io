@@ -9,7 +9,7 @@ import { clamp } from './sim'
 import type { Cat } from './state'
 
 export type CatKind = 'idle' | 'walk' | 'sit' | 'groom' | 'sleep' | 'eat' | 'drink' | 'watch' | 'play' | 'petted' | 'beg' | 'feather'
-  | 'perch' | 'down' | 'scratch' | 'knock' | 'flee' | 'held' | 'swipe' | 'toy' | 'court' | 'poop' | 'zoom'
+  | 'perch' | 'down' | 'scratch' | 'knock' | 'flee' | 'held' | 'swipe' | 'toy' | 'court' | 'poop' | 'zoom' | 'fight'
 
 /** пустощі котика — для підказок і звуків */
 export type CatEvent =
@@ -25,6 +25,8 @@ export type CatEvent =
   | { kind: 'zoom' }
   /** котик і кішечка муркочуть одне до одного 💕 */
   | { kind: 'court'; with: number }
+  /** два коти влаштували бійку обличчям до обличчя 💢 */
+  | { kind: 'fight'; with: number }
   /** справив потреби: у лотку чи просто на підлозі */
   | { kind: 'poop'; inLitter: boolean; x: number; z: number }
   | { kind: 'shooed' }
@@ -238,6 +240,12 @@ export class CatBrain {
   private courtCd = 40
   private zoomCd = 30
   private partner: CatBrain | null = null
+  private fightCd = 120
+  /** з ким зараз бʼється */
+  private rival: CatBrain | null = null
+  /** бійка: коли черговий удар лапою і скільки він ще триває */
+  private swatIn = 1
+  private swatT = 0
 
   /** тваринка злякалась: котик облишає гру й не пристає до неї якийсь час */
   backOff() {
@@ -280,6 +288,16 @@ export class CatBrain {
     if (this.kind === 'held' || this.perch || this.jump) return
     this.start('court', { dur: from.dur + 0.5 })
     this.partner = null
+    this.face(from.x, from.z, 1)
+  }
+
+  /** на котика нарвались: відповідає — теж стає у бійку (лише на підлозі, не на руках і не на меблях) */
+  answerFight(from: CatBrain) {
+    if (this.kind === 'held' || this.perch || this.jump) return
+    this.swatIn = 1
+    this.swatT = 0
+    this.start('fight', { dur: rand(4, 7), phase: 'do' })
+    this.rival = from
     this.face(from.x, from.z, 1)
   }
 
@@ -333,6 +351,21 @@ export class CatBrain {
     return list.sort((a, b) => Math.hypot(a.x - this.x, a.z - this.z) - Math.hypot(b.x - this.x, b.z - this.z))[0]
   }
 
+  /** чи можна влаштувати бійку з цим котом: дорослий, на підлозі, не спить, не тікає й не зайнятий */
+  private fightReady(r: CatBrain) {
+    return !r.kitten && !this.kitten && !r.perch && !r.jumping &&
+      r.kind !== 'held' && r.kind !== 'sleep' && r.kind !== 'flee' && r.kind !== 'petted' &&
+      r.kind !== 'zoom' && r.kind !== 'play' && r.kind !== 'court' &&
+      !(r.kind === 'fight' && r.phase === 'do')
+  }
+
+  /** дорослий кіт поруч, з яким можна влаштувати бійки — найближчий */
+  private rivalNear() {
+    const list = (this.env.others?.() ?? []).filter((o) => o !== this && this.fightReady(o) &&
+      Math.hypot(o.x - this.x, o.z - this.z) < 12)
+    return list.sort((a, b) => Math.hypot(a.x - this.x, a.z - this.z) - Math.hypot(b.x - this.x, b.z - this.z))[0]
+  }
+
   decide() {
     if (this.perch) return this.decideUp()
     const st = this.cat.stats
@@ -359,6 +392,8 @@ export class CatBrain {
     if (this.kitten && this.momBrain()) opts.push(['walk', 25])
     const mate = this.courtCd <= 0 ? this.env.mate?.() : undefined
     if (mate) opts.push(['court', 18])
+    // бійка: дорослі коти іноді сваряться — якщо поруч є з ким посваритися
+    if (this.fightCd <= 0 && !this.kitten && st.energy > 40 && this.rivalNear()) opts.push(['fight', 10])
     if (st.energy < 50) opts.push(['sleep', (60 - st.energy) * 2])
     if (this.cageCd <= 0 && this.env.cages().length) opts.push(['watch', 20])
     const buddy = this.playCd <= 0 ? this.playmate() : undefined
@@ -431,6 +466,14 @@ export class CatBrain {
         this.courtCd = rand(60, 120)
         this.partner = m
         return this.start('court', { tx: m.x, tz: m.z, dur: 4, phase: 'go' })
+      }
+      case 'fight': {
+        const r = this.rivalNear()
+        if (!r) return this.start('idle', { dur: 2 })
+        this.rival = r
+        this.swatIn = 1
+        this.swatT = 0
+        return this.start('fight', { tx: r.x, tz: r.z, dur: 4, phase: 'go' })
       }
       case 'knock': {
         const ps = home!.plants.map((p, i) => ({ p, i })).filter((o) => !o.p.down)
@@ -558,6 +601,7 @@ export class CatBrain {
     this.toyCd -= dt
     this.courtCd -= dt
     this.zoomCd -= dt
+    this.fightCd -= dt
     if (this.perch) this.perchT += dt
     st.satiety = clamp(st.satiety - 0.045 * dt)
     st.hydration = clamp(st.hydration - 0.055 * dt)
@@ -816,6 +860,42 @@ export class CatBrain {
         if (this.t > this.dur) {
           this.env.event?.({ kind: 'court', with: m.cat.id })
           this.partner = null
+          this.decide()
+        }
+        break
+      }
+      case 'fight': {
+        const r = this.rival
+        if (!r) { this.decide(); break }
+        if (this.phase === 'go') {
+          // підходимо обличчям до обличчя, зберігаючи відстань
+          const dx = this.x - r.x, dz = this.z - r.z
+          const d = Math.hypot(dx, dz) || 1
+          this.tx = r.x + (dx / d) * 1.4
+          this.tz = r.z + (dz / d) * 1.4
+          if (d < 1.9 && this.fightReady(r)) {
+            r.answerFight(this)
+            this.phase = 'do'
+            this.t = 0
+            this.dur = rand(4, 7)
+            // обом — відпочити від сварки: нові бійки не раніше, ніж за кілька хвилин
+            this.fightCd = rand(240, 480)
+            r.fightCd = rand(240, 480)
+            this.face(r.x, r.z, 1)
+            this.env.event?.({ kind: 'fight', with: r.cat.id })
+          } else if (this.t > 25) { this.rival = null; this.decide() }
+          break
+        }
+        if (r.kind !== 'fight') { this.rival = null; this.decide(); break }
+        // обличчям до обличчя: приглядаємось одне до одного й час від часу бʼємо лапою
+        this.face(r.x, r.z, dt)
+        st.fun = clamp(st.fun + 2 * dt)
+        st.energy = clamp(st.energy - 0.8 * dt)
+        this.swatT = Math.max(0, this.swatT - dt)
+        this.swatIn -= dt
+        if (this.swatIn <= 0) { this.swatIn = rand(0.7, 1.3); this.swatT = 0.35 }
+        if (this.t > this.dur) {
+          this.rival = null
           this.decide()
         }
         break
@@ -1155,6 +1235,7 @@ export class CatBrain {
     if (this.kind === 'sleep' && this.phase === 'do') return '💤'
     if (this.kind === 'beg') return this.env.bowls.bowl <= 3 ? '🍽️' : '💧'
     if (this.kind === 'court' && this.phase === 'do') return '💕'
+    if (this.kind === 'fight' && this.phase === 'do') return '💢'
     if (this.kind === 'watch' && this.phase === 'do') return '💭'
     if (this.kind === 'poop' && this.phase === 'do') return '💩'
     if (st.satiety < 25) return '🍽️'
@@ -1170,6 +1251,7 @@ export class CatBrain {
     if (this.kind === 'knock' || (this.kind === 'swipe' && !this.swiped && this.t > 0.4) || (this.kind === 'toy' && this.toyTick > 0.5)) return 'paw'
     if (this.kind === 'toy') return this.toyBored ? 'sit' : 'play'
     if (this.kind === 'court') return 'sit'
+    if (this.kind === 'fight') return this.swatT > 0 ? 'paw' : 'sit'
     if (this.kind === 'poop') return 'poop'
     if (this.kind === 'scratch' && this.spot === -1) return 'scratch'
     if (this.kind === 'swipe') return 'sit'

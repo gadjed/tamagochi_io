@@ -622,6 +622,13 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
         sound.catVoice('meow', v * 0.7, 8)
         once('zoom:' + ce.cat.id, `💨 ${n} зловив тигидика — шалено ганяє по квартирі!`)
         break
+      case 'fight': {
+        const f = catEnts.get(e.with)
+        sound.catVoice('meow', v, 2)
+        sound.play('bonk', 0, v * 0.7)
+        once('fight', `💢 ${n}${f ? ` і ${f.cat.name}` : ''} влаштували бійку!`)
+        break
+      }
       case 'court': {
         const f = catEnts.get(e.with)
         if (!f) break
