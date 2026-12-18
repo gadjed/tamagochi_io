@@ -576,10 +576,10 @@ export class CatBrain {
       if (this.kind !== 'petted') this.start('petted', { dur: 999 })
       if (h.speed > 0.3) st.fun = clamp(st.fun + 5 * dt)
     } else if (this.kind === 'petted') this.decide()
-    else if ((h.tool === 'feather' || h.tool === 'hand') && h.inRoom && !h.overCat &&
-        h.speed > (h.tool === 'hand' ? 1.2 : 0.8) && st.energy > 20 &&
+    else if (h.tool === 'feather' && h.inRoom && !h.overCat &&
+        h.speed > 0.8 && st.energy > 20 &&
         Math.hypot(h.x - this.x, h.z - this.z) < 14 && this.kind !== 'feather' && this.kind !== 'sleep' && this.kind !== 'flee') {
-      // ганяється за пір'їнкою або за рукою, якою махають поруч — грається
+      // ганяється лише за пір'їнкою — на пусту руку не реагує
       this.start('feather', { tx: h.x, tz: h.z, dur: 2, phase: 'go' })
     }
 
@@ -593,7 +593,7 @@ export class CatBrain {
 
     switch (this.kind) {
       case 'feather': {
-        if ((h.tool === 'feather' || h.tool === 'hand') && !h.overCat && h.speed > 0.8) this.dur = this.t + 1.5
+        if (h.tool === 'feather' && !h.overCat && h.speed > 0.8) this.dur = this.t + 1.5
         st.fun = clamp(st.fun + 4 * dt)
         this.chaseFeather(h, dt)
         if (this.t > this.dur) this.decide()

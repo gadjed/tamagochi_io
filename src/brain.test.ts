@@ -322,6 +322,26 @@ describe("котик і пір'їнка", () => {
     expect(cat.perch?.name).toBe('обідній стіл')
     expect(cat.y).toBeCloseTo(7.75, 1)
   }))
+
+  it('на пусту руку не реагує: ганяється лише за пірʼїнкою', () => withRandom(23, () => {
+    const s = newGame('hamster', 'К', Math.random, undefined, 'f')
+    const apt = new Apartment()
+    apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+    const cat = new CatBrain(catOf(s), { bowls: s.catBowls, place: apt, roamers: () => [], cages: () => [] })
+    cat.x = 30; cat.z = 12
+    // швидко водимо курсором поряд із котиком — рахуємо, чи назвався він «ганяти»
+    const wave = (tool: string) => {
+      for (let i = 0; i < 200; i++) {
+        s.catBowls.bowl = 100; s.catBowls.water = 100; catOf(s).stats.energy = 100
+        const w = Math.sin(i * 0.3) * 1.5
+        cat.update(0.05, { x: cat.x + w, z: cat.z + w, y: 0, speed: 3, inRoom: true, tool, pressed: false, overCat: false })
+        if (cat.kind === 'feather') return true
+      }
+      return false
+    }
+    expect(wave('hand')).toBe(false)
+    expect(wave('feather')).toBe(true)
+  }))
 })
 
 describe('котик стрибає з розумом', () => {
