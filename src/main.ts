@@ -53,6 +53,7 @@ if (import.meta.env.DEV && q.has('gallery')) {
 } else if (saved && needsReleaseModal(saved.ver)) {
   // велике оновлення: що нового — і почати спочатку з бонусом чи грати далі (вікно — лише раз)
   releaseModal(
+    saved.ver,
     () => { wipe(); promiseRestartBonus(); location.reload() },
     () => run(saved),
   )
@@ -78,6 +79,7 @@ else {
       const s = migrate(loaded)
       if (needsReleaseModal(s.ver)) {
         releaseModal(
+          s.ver,
           () => { wipe(); promiseRestartBonus(); location.reload() },
           () => run(s),
         )
