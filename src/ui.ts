@@ -2,7 +2,7 @@ import {
   CAGE_PRICE, CAGE_STYLES, CAPACITY, cookResult, EXPAND_PRICE, FOODS, INGREDIENTS, itemFits, ITEMS, MAX_CAGES, MAX_PETS,
   RECIPES, SPECIES, TABLE_STYLES, TIER_PRICE, type FoodId, type ItemId, type Species,
 } from './config'
-import { isValidEmail } from './account'
+import { getAccount, isValidEmail } from './account'
 import type { Tool } from './scene/hand'
 import { ACHIEVEMENTS, type AchievementProgress, DAILY, type GoalEvent } from './goals'
 import { describeLook, rollLook, type Look } from './look'
@@ -195,6 +195,8 @@ export interface UIHooks {
   buyCat(sex: CatSex): void
   /** поставити котячу річ на підлогу; рядок — чому не вийшло */
   buyGear(id: CatGear): string | null
+  /** «Створити акаунт» у налаштуваннях: відкрити вікно створення акаунта */
+  account(): void
 }
 
 type Modal = 'shop' | 'kitchen' | 'traits' | 'goals' | 'adopt' | 'settings'
@@ -328,6 +330,7 @@ export class UI {
       if (d.move) { this.h.movePet(this.s.selected, Number(d.move)); this.render() }
       if (d.selectPet) { this.h.select(Number(d.selectPet)); this.render() }
       if (d.rename !== undefined) this.rename()
+      if (d.account !== undefined) this.h.account()
       if (d.reset !== undefined) {
         if (this.confirmReset) return this.h.reset()
         this.confirmReset = true
@@ -533,7 +536,7 @@ export class UI {
   refresh() {
     const active = document.activeElement as HTMLInputElement | null
     if (active?.type === 'range' || active?.id === 'rename-pet') return
-    if (this.modal === 'traits' || this.modal === 'shop') this.render()
+    if (this.modal === 'traits' || this.modal === 'shop' || this.modal === 'settings') this.render()
   }
 
   private get cage() {
@@ -642,16 +645,25 @@ export class UI {
           : '<li class="locked">❔ + ❔ = ще не відкрито</li>').join('')}</ul>`
     } else if (this.modal === 'settings') {
       const free = !!s.settings?.free
+      const email = getAccount()
       body = `
         <h2>⚙️ Налаштування</h2>
         <div class="list">
           <div class="row-item"><span class="ic">🎨</span>
             <div><b>Творчий режим</b><small>Усе в магазині безкоштовне, а в «Характері» повзунками можна змінювати показники тваринки й чистоту клітки</small></div>
             <button data-free>${free ? '✅ Увімкнено' : 'Вимкнено'}</button></div>
+          <div class="row-item"><span class="ic">☁️</span>
+            <div><b>Акаунт</b><small>${email
+              ? `Прогрес зберігається на сервері · ${esc(email)}`
+              : 'Прогрес зберігається на сервері — і за тією ж поштою можна грати з будь-якого пристрою. Бонус за створення: 100 монет'}</small></div>
+            <button data-account>Створити акаунт</button></div>
           <div class="row-item"><span class="ic">${sound.muted ? '🔇' : '🔊'}</span>
             <div><b>Звук</b><small>Голоси тваринок і котика</small></div>
             <button data-mute-set>${sound.muted ? 'Вимкнено' : '✅ Увімкнено'}</button></div>
-        </div>`
+        </div>
+        <button data-reset class="danger">${this.confirmReset
+          ? 'Точно? Усі тваринки і весь прогрес зникнуть. Натисни ще раз'
+          : 'Почати спочатку'}</button>`
     } else if (this.modal === 'goals') {
       const g = s.goals
       const got = g.achievements.length, all = Object.keys(ACHIEVEMENTS).length
@@ -847,9 +859,6 @@ export class UI {
       ${s.cages.length > 1 ? `<h3>Переселити</h3><div class="row">${s.cages.map((c) => {
         const no = c.id === p.cage ? null : cageBlocker(s, p, c)
         return `<button data-move="${c.id}" ${c.id === p.cage || no ? 'disabled' : ''} title="${no ? esc(no) : ''}">${c.tiers ? '🪜' : '🏠'} №${c.slot + 1} · ${CAGE_STYLES[c.style].name}${no ? ' 🚫' : ''}</button>`
-      }).join('')}</div>` : ''}
-      <button data-reset class="danger">${this.confirmReset
-        ? 'Точно? Усі тваринки і весь прогрес зникнуть. Натисни ще раз'
-        : 'Почати спочатку'}</button>`
+      }).join('')}</div>` : ''}`
   }
 }

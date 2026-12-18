@@ -224,6 +224,11 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
 
   const ui = new UI(s, {
     reset() { resetting = true; wipe(); location.reload() },
+    account() {
+      const email = getAccount()
+      if (email) return ui.toast(`☁️ Акаунт уже створено: ${email}. Прогрес зберігається на сервері`)
+      openAccountModal()
+    },
     change() { cages.forEach((ce) => viewOf(ce).sync()); save() },
     trick(id) {
       const pe = pets.get(s.selected)
@@ -1669,17 +1674,23 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       }
       if (!shouldPrompt(Date.now(), lastPrompted(), false)) return
       markPrompted()
-      accountModal(async (em) => {
-        const info = await createAccount(em)
-        setAccount(em)
-        const granted = grantAccountBonus(s, info.created)
-        ui.toast(granted
-          ? `☁️ Акаунт створено: +${granted} 🪙. Прогрес тепер зберігається на сервері`
-          : '☁️ Акаунт підключено: прогрес зберігається на сервері')
-        save()
-        void syncSave(em, s)
-      }, () => {})
+      openAccountModal()
     }, SYNC_INTERVAL)
+  }
+
+  /** вікно «Створити акаунт»: +100 🪙 за новий акаунт, стан — одразу на сервер */
+  function openAccountModal() {
+    accountModal(async (em) => {
+      const info = await createAccount(em)
+      setAccount(em)
+      const granted = grantAccountBonus(s, info.created)
+      ui.toast(granted
+        ? `☁️ Акаунт створено: +${granted} 🪙. Прогрес тепер зберігається на сервері`
+        : '☁️ Акаунт підключено: прогрес зберігається на сервері')
+      save()
+      ui.refresh()
+      void syncSave(em, s)
+    }, () => {})
   }
 
   const game: Game = {
