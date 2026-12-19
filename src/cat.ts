@@ -420,8 +420,8 @@ export class CatBrain {
     opts.push(['itch', 3], ['rearLick', 2], ['stretch', 2], ['arch', 2], ['roll', 1])
     if (st.energy > 30) opts.push(['lieSide', 2])
     if (this.lickCd <= 0 && this.lickPartner()) opts.push(['lick', 3])
-    // бійка: дорослі коти іноді сваряться — якщо поруч є з ким посваритися
-    if (this.fightCd <= 0 && !this.kitten && st.energy > 40 && this.rivalNear()) opts.push(['fight', 10])
+    // бійка: дорослі коти іноді сваряться — якщо поруч є з ким посваритися; стерилізовані — втричі рідше
+    if (this.fightCd <= 0 && !this.kitten && st.energy > 40 && this.rivalNear()) opts.push(['fight', this.cat.fixed ? 3 : 10])
     if (st.energy < 50) opts.push(['sleep', (60 - st.energy) * 2])
     if (this.cageCd <= 0 && this.env.cages().length) opts.push(['watch', 20])
     const buddy = this.playCd <= 0 ? this.playmate() : undefined

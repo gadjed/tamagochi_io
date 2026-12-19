@@ -161,6 +161,8 @@ export function shopSections(f: ShopFilter) {
     cages: f !== 'cat',
     equip: f !== 'cat',
     food: f !== 'cat',
+    /** ветеринар і аптека: таблетки й стерилізація — для всіх */
+    vet: true,
   }
 }
 

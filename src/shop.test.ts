@@ -3,15 +3,15 @@ import { itemInShop, shopSections } from './config'
 
 describe('фільтр магазину', () => {
   it('без фільтра — усі секції', () => {
-    expect(shopSections(null)).toEqual({ pets: true, cats: true, cages: true, equip: true, food: true })
+    expect(shopSections(null)).toEqual({ pets: true, cats: true, cages: true, equip: true, food: true, vet: true })
   })
 
   it('фільтр «котики» — лише секція котиків', () => {
-    expect(shopSections('cat')).toEqual({ pets: false, cats: true, cages: false, equip: false, food: false })
+    expect(shopSections('cat')).toEqual({ pets: false, cats: true, cages: false, equip: false, food: false, vet: true })
   })
 
   it('фільтр виду — усі секції, крім котиків', () => {
-    expect(shopSections('hamster')).toEqual({ pets: true, cats: false, cages: true, equip: true, food: true })
+    expect(shopSections('hamster')).toEqual({ pets: true, cats: false, cages: true, equip: true, food: true, vet: true })
   })
 
   it('предмети клітки: без фільтра — усе; «котики» — нічого; вид — лише те, що йому цікаве', () => {

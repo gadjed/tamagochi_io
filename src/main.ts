@@ -10,7 +10,7 @@ import {
 import { autoPlace, moveItem, placeBlocker, snapWall } from './layout'
 import { DECOR, decorBlocker, defaultDecor, freeFloorSpot, type DecorItem } from './decor'
 import {
-  FEEDER_REFILL, FEEDER_STOCK, GEAR_SPOT, canMate, catLife, catPregnancy, catScale,
+  FEEDER_REFILL, FEEDER_STOCK, GEAR_SPOT, canCourt, catFertility, catHomeBlocker, catLife, catPregnancy, catScale,
   conceiveCat, isKitten, makeCat, sexIcon, tickCatTech, type CatGear,
 } from './cats'
 import { NavGrid } from './nav'
@@ -27,7 +27,7 @@ import {
   applyOffline, attemptTrick, clamp, eat, growth, homesick, isAdult, isSick, mixed, mood, overcrowd, pregnancyProgress,
   OFFLINE_CAP_SEC, OFFLINE_SCALE, stress, tickCage, tickNeeds, trickBlocker,
 } from './sim'
-import { conceive, crowdDrift, dueNow, giveBirth, meet, relKey, type Meeting } from './social'
+import { conceive, crowdDrift, dueNow, giveBirth, homeBlocker, meet, relKey, type Meeting } from './social'
 import { sound, type Voice } from './sound'
 import {
   cageBlocker, cageById, canPay, load, makeCage, makePet, makeRoom, migrate, newGame, pay, persist, SCOOP_CAP, scoopLoad, wipe,
@@ -484,6 +484,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   /** розмиття «як у Sims» над парочкою + сердечка */
   const blurs = new Map<string, { el: HTMLDivElement; a: PetEnt; b: PetEnt }>()
   const sparWarned = new Set<string>()
+  const noBabyWarned = new Set<string>()
 
   const hooks = {
     ate(b: Brain, id: FoodId, fromHand: boolean) {
@@ -561,7 +562,16 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       blurs.set(key, { el, a: pa, b: pb })
       sound.play('love', 0, loudness(pa.ce, a.x, a.z))
     }
-    if (what === 'cuddle') sound.play('happy', 2, loudness(pa.ce, a.x, a.z))
+    if (what === 'cuddle') {
+      sound.play('happy', 2, loudness(pa.ce, a.x, a.z))
+      // закохана пара, але малюків не буде через дім: пояснюємо раз на пару й причину
+      const why = homeBlocker(s, a.p, b.p)
+      const wk = key + ':' + why?.slice(0, 12)
+      if (why && !noBabyWarned.has(wk)) {
+        noBabyWarned.add(wk)
+        ui.toast(`💞 ${a.p.name} і ${b.p.name} хотіли б малюків, але ${why}`)
+      }
+    }
     return what
   }
 
@@ -593,7 +603,8 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       // котик іде до кішечки, яка поруч на підлозі й не зайнята
       mate: () => {
         if (c.sex !== 'm') return undefined
-        const f = [...catEnts.values()].find((o) => o.cat.sex === 'f' && canMate(c, o.cat, s.cats.length) &&
+        // залицяються й тоді, коли кошенят не буде (таблетки, налаштування, тіснота) — просто муркочуть
+        const f = [...catEnts.values()].find((o) => o.cat.sex === 'f' && canCourt(c, o.cat) &&
           !o.brain.perch && !o.brain.jumping && o.brain.kind !== 'held' && o.brain.kind !== 'sleep')
         return f?.brain
       },
@@ -645,11 +656,13 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
         if (!f) break
         if (!sound.catVoice('purr', v, 2)) sound.play('purr', 1, v)
         // не щоразу: іноді просто помуркотіли
-        if (canMate(ce.cat, f.cat, s.cats.length) && Math.random() < 0.6) {
+        const why = canCourt(ce.cat, f.cat) ? catHomeBlocker(s) : null
+        if (canCourt(ce.cat, f.cat) && !why && Math.random() < 0.6 * catFertility(s)) {
           conceiveCat(f.cat, ce.cat)
           ui.toast(`💕 ${n} і ${f.cat.name} помуркотіли одне до одного — скоро будуть кошенята!`)
           save()
-        } else once('court', `💕 ${n} залицяється до ${f.cat.name}`)
+        } else if (why) once('nokit:' + why.slice(0, 12), `💕 ${n} залицяється до ${f.cat.name}, але кошенят не буде: ${why}`)
+        else once('court', `💕 ${n} залицяється до ${f.cat.name}`)
         break
       }
       case 'perch':

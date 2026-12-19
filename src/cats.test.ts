@@ -58,27 +58,27 @@ describe('котики', () => {
     const tom = makeCat(s.nextId++, Math.random, 'm'), tom2 = makeCat(s.nextId++, Math.random, 'm')
     const queen = makeCat(s.nextId++, Math.random, 'f')
     s.cats.push(tom, tom2, queen)
-    expect(canMate(tom, tom2, s.cats.length)).toBe(false)
-    expect(canMate(tom, queen, s.cats.length)).toBe(true)
+    expect(canMate(s, tom, tom2)).toBe(false)
+    expect(canMate(s, tom, queen)).toBe(true)
     conceiveCat(queen, tom)
-    expect(canMate(tom, queen, s.cats.length)).toBe(false)
+    expect(canMate(s, tom, queen)).toBe(false)
     const born = catLife(s, 1000).flatMap((b) => b.kittens)
     expect(born.length).toBeGreaterThan(0)
     expect(queen.pregnancy).toBeUndefined()
     // після пологів кішка відпочиває
-    expect(canMate(tom, queen, s.cats.length)).toBe(false)
+    expect(canMate(s, tom, queen)).toBe(false)
     const kit = born[0]
     expect(isKitten(kit)).toBe(true)
     expect(kit.mom).toBe(queen.id)
     expect(catScale(kit)).toBeLessThan(0.6)
     // кошеня ще не заводить котят
-    expect(canMate(kit, kit.sex === 'm' ? queen : tom, s.cats.length)).toBe(false)
+    expect(canMate(s, kit, kit.sex === 'm' ? queen : tom)).toBe(false)
     catLife(s, CAT_ADULT)
     expect(isKitten(kit)).toBe(false)
     expect(catScale(kit)).toBe(1)
     // повна квартира — більше не народжуються
     while (s.cats.length < CAT_MAX) s.cats.push(makeCat(s.nextId++))
-    expect(canMate(tom, queen, s.cats.length)).toBe(false)
+    expect(canMate(s, tom, queen)).toBe(false)
   }))
 
   it('котик підходить до кішечки, і вони муркочуть 💕', () => withRandom(6, () => {

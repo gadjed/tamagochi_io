@@ -4,7 +4,7 @@ import type { Save } from './state'
 
 /** що гравець зробив: лічильники ростуть на кількість (дії) або секунди (процеси) */
 export type GoalEvent =
-  | 'feed' | 'handfeed' | 'scoop' | 'pet' | 'play' | 'trick' | 'cook' | 'bath' | 'carry' | 'roam'
+  | 'feed' | 'handfeed' | 'scoop' | 'pet' | 'play' | 'trick' | 'cook' | 'bath' | 'carry' | 'roam' | 'fix'
 
 export interface DailyDef {
   event: GoalEvent
@@ -94,6 +94,10 @@ export const ACHIEVEMENTS: Record<string, AchievementDef> = {
   tame: entry({ icon: '🤝', name: 'Ручна', desc: 'Підняти довіру до 75', reward: 40, progress: (s) => ({ value: maxTrust(s), target: 75 }) }),
   full: entry({ icon: '🏡', name: 'Повна клітка', desc: 'Купити все обладнання в одну клітку', reward: 60, progress: bestFullCage }),
   family: entry({ icon: '🍼', name: 'Поповнення', desc: 'Дочекатися перших малюків', reward: 50, progress: (s) => ({ value: s.pets.some((p) => p.parents) ? 1 : 0, target: 1 }) }),
+  vet: entry({
+    icon: '🩺', name: 'Відповідальний господар', desc: 'Стерилізувати тваринку чи котика у ветеринара', reward: 40,
+    progress: (s) => ({ value: s.pets.some((p) => p.fixed) || s.cats.some((c) => c.fixed) ? 1 : 0, target: 1 }),
+  }),
   zoo: entry({ icon: '🎪', name: 'Цілий звіринець', desc: 'Мати 5 тваринок', reward: 40, progress: (s) => ({ value: s.pets.length, target: 5 }) }),
   explorer: entry({ icon: '🧭', name: 'Мандрівник', desc: 'Вигулювати тваринок загалом 10 хвилин', reward: 40, progress: (s) => count(s, 'roam', 600, true) }),
   species4: entry({

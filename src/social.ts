@@ -1,7 +1,8 @@
 // Стосунки між тваринками, зустрічі, вагітність, народження. Чиста логіка
-import { BABY_NAMES, MAX_PETS, PREGNANCY, REST_AFTER_BIRTH } from './config'
+import { BABY_NAMES, CAPACITY, MAX_PETS, PREGNANCY, REST_AFTER_BIRTH, SPECIES } from './config'
 import { jitter, rollLook, type Hair, type Look } from './look'
-import { clamp, isAdult, isSick } from './sim'
+import { fedLitter, fertility, homeBlock, litterFit } from './breeding'
+import { clamp, crowding, isAdult, isSick, room } from './sim'
 import { makePet, type Pet, type Save, type Sex, type Traits } from './state'
 
 export const relKey = (a: number, b: number) => (a < b ? `${a}-${b}` : `${b}-${a}`)
@@ -58,20 +59,42 @@ export function relLabel(v: number) {
 export const MATE_REL = 60
 export const SPAR_REL = -25
 
-/** причина, чому пара не може мати малюків, або null */
-export function mateBlocker(s: Save, a: Pet, b: Pet): string | null {
+/** чому пара за природою не може мати малюків (вид, стать, вік, родичі, здоров'я, симпатія), або null */
+export function bioBlocker(s: Save, a: Pet, b: Pet): string | null {
   if (a.species !== b.species) return 'різні види'
   if (a.sex === b.sex) return 'одна стать'
   if (!isAdult(a) || !isAdult(b)) return 'ще малі'
   if (isFamily(a, b)) return 'родичі'
+  if (a.fixed || b.fixed) return 'стерилізовані'
   const mom = a.sex === 'f' ? a : b
   if (mom.pregnancy) return 'вже вагітна'
   if (mom.rest > 0) return 'мама відпочиває після пологів'
   if (isSick(a) || isSick(b) || a.stats.health < 55 || b.stats.health < 55) return 'нездужають'
-  if (s.pets.length >= MAX_PETS) return 'забагато тваринок'
   if (getRel(s, a, b) < MATE_REL) return 'замало симпатії'
   return null
 }
+
+/** тіснота в клітці мами: там народяться малюки */
+const momCrowd = (s: Save, mom: Pet) => {
+  const c = s.cages.find((x) => x.id === mom.cage)
+  return c ? crowding(s, c) : 0
+}
+
+/**
+ * Пара хоче малюків, але щось у домі заважає: налаштування, таблетки, тіснота, ліміт тваринок.
+ * Лише коли за природою все гаразд — інакше null
+ */
+export function homeBlocker(s: Save, a: Pet, b: Pet, now = Date.now()): string | null {
+  if (bioBlocker(s, a, b)) return null
+  const home = homeBlock(s, now)
+  if (home) return home
+  if (s.pets.length >= MAX_PETS) return `більше ${MAX_PETS} тваринок квартира не вмістить`
+  if (fertility(momCrowd(s, a.sex === 'f' ? a : b)) <= 0) return 'у клітці тісно — не до малюків. Розшир клітку чи розсели'
+  return null
+}
+
+/** причина, чому пара не може мати малюків, або null */
+export const mateBlocker = (s: Save, a: Pet, b: Pet, now = Date.now()) => bioBlocker(s, a, b) ?? homeBlocker(s, a, b, now)
 
 export type Meeting = 'sniff' | 'cuddle' | 'spar' | 'mate' | 'lick'
 
@@ -87,12 +110,14 @@ export function meet(s: Save, a: Pet, b: Pet, crowd: number, rnd: () => number =
     addRel(s, a, b, -3)
     return 'sniff'
   }
-  if (!mateBlocker(s, a, b) && rnd() < 0.45) {
+  const mom = a.sex === 'f' ? a : b
+  if (!mateBlocker(s, a, b) && rnd() < 0.45 * fertility(momCrowd(s, mom))) {
     addRel(s, a, b, 2)
     conceive(a.sex === 'f' ? a : b, a.sex === 'f' ? b : a)
     return 'mate'
   }
-  if (rel <= SPAR_REL && rnd() < 0.55 + crowd * 0.3) {
+  // стерилізовані спокійніші: сваряться вдвічі рідше
+  if (rel <= SPAR_REL && rnd() < (0.55 + crowd * 0.3) * (a.fixed || b.fixed ? 0.5 : 1)) {
     addRel(s, a, b, -2)
     // смішно лише збоку: обом після сутички зле
     for (const p of [a, b]) p.stats.fun = clamp(p.stats.fun - 6)
@@ -183,7 +208,12 @@ export function giveBirth(s: Save, mom: Pet, rnd: () => number = Math.random): P
   const dadLook = dad?.look ?? rollLook(mom.species, rnd)
   const dadTraits = dad?.traits ?? mom.traits
   const [lo, hi] = PREGNANCY[mom.species].litter
-  const n = Math.min(lo + Math.floor(rnd() * (hi - lo + 1)), MAX_PETS - s.pets.length)
+  // скільки народиться — залежить від місця в клітці й ситості мами; але вагітність не зникає: хоч один малюк є завжди
+  const cage = s.cages.find((c) => c.id === mom.cage)
+  const used = s.pets.filter((p) => p.cage === mom.cage && !p.roam).reduce((n, p) => n + room(p), 0)
+  const cap = cage ? CAPACITY[cage.size] : used
+  const rolled = lo + Math.floor(rnd() * (hi - lo + 1))
+  const n = fedLitter(litterFit(rolled, used, cap, SPECIES[mom.species].room * 0.5), mom.stats.satiety)
   const babies: Pet[] = []
   for (let i = 0; i < n; i++) {
     const sex: Sex = rnd() < 0.5 ? 'f' : 'm'

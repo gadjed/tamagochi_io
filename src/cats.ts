@@ -1,4 +1,5 @@
 // Котики: купівля, стать, кошенята, речі для котиків. Чиста логіка без three.js
+import { catCrowding, fedLitter, fertility, homeBlock, litterFit, catSpace } from './breeding'
 import type { Cat, Save } from './state'
 
 export type CatSex = 'm' | 'f'
@@ -48,12 +49,29 @@ export const isKitten = (c: Cat) => (c.age ?? CAT_ADULT) < CAT_ADULT
 /** розмір: кошеня — трохи більше половини дорослого, росте поступово */
 export const catScale = (c: Cat) => 0.55 + 0.45 * Math.min(1, (c.age ?? CAT_ADULT) / CAT_ADULT)
 
-/** чи можуть ці двоє завести котят */
-export function canMate(a: Cat, b: Cat, total: number) {
-  if (a.sex === b.sex || total >= CAT_MAX) return false
+/** чи хочуть ці двоє одне до одного залицятися: різна стать, дорослі, ситі й веселі, не стерилізовані */
+export function canCourt(a: Cat, b: Cat) {
+  if (a.sex === b.sex || a.fixed || b.fixed) return false
   const mom = a.sex === 'f' ? a : b
   const ok = (c: Cat) => !isKitten(c) && c.stats.satiety > 35 && c.stats.fun > 30
   return ok(a) && ok(b) && !mom.pregnancy && !(mom.rest && mom.rest > 0)
+}
+
+/** пара залицяється, але кошенят не буде через дім: налаштування, таблетки, ліміт, тіснота. Або null */
+export function catHomeBlocker(s: Save, now = Date.now()): string | null {
+  const home = homeBlock(s, now)
+  if (home) return home
+  if (s.cats.length >= CAT_MAX) return `більше ${CAT_MAX} котиків квартира не вмістить`
+  if (fertility(catCrowding(s, isKitten)) <= 0) return 'котикам тісно — не до кошенят. Кожна лежанка — ще одне місце'
+  return null
+}
+
+/** шанс, що залицяння закінчиться кошенятами: у тісноті менший */
+export const catFertility = (s: Save) => fertility(catCrowding(s, isKitten))
+
+/** чи можуть ці двоє завести котят */
+export function canMate(s: Save, a: Cat, b: Cat, now = Date.now()) {
+  return canCourt(a, b) && !catHomeBlocker(s, now)
 }
 
 export function conceiveCat(mom: Cat, dad: Cat) {
@@ -67,9 +85,10 @@ export function birthKittens(s: Save, mom: Cat, rnd: () => number = Math.random)
   const preg = mom.pregnancy
   if (!preg) return []
   const dad = s.cats.find((c) => c.id === preg.father)
-  const room = CAT_MAX - s.cats.length
   const [lo, hi] = CAT_LITTER
-  const n = Math.max(0, Math.min(room, lo + Math.floor(rnd() * (hi - lo + 1))))
+  // скільки кошенят — залежить від місця (лежанок) і ситості мами; хоч одне — завжди
+  const taken = s.cats.reduce((n, c) => n + (isKitten(c) ? 0.5 : 1), 0)
+  const n = fedLitter(litterFit(lo + Math.floor(rnd() * (hi - lo + 1)), taken, catSpace(s), 0.5), mom.stats.satiety)
   const used = new Set(s.cats.map((c) => c.name))
   const out: Cat[] = []
   for (let i = 0; i < n; i++) {
@@ -117,7 +136,7 @@ export const randomToy = (rnd: () => number = Math.random) => CAT_TOYS[Math.floo
 export const toyLove = (c: Pick<Cat, 'fav'>, toy: string) => (c.fav === toy ? 6 : 1)
 
 export const CAT_GEAR: Record<CatGear, { name: string; icon: string; price: number; desc: string }> = {
-  catbed: { name: 'Лежанка для котика', icon: '🛏️', price: 60, desc: 'Своє м\'яке місце: котики сплять у ній, а не лише на дивані' },
+  catbed: { name: 'Лежанка для котика', icon: '🛏️', price: 60, desc: 'Своє м\'яке місце: котики сплять у ній, а не лише на дивані. Кожна лежанка — ще одне місце для котиків: де тісно, кошенят не буде' },
   post: { name: 'Дряпалка', icon: '🪵', price: 90, desc: 'Без неї котики деруть диван, крісло й ліжко' },
   litter: { name: 'Котячий лоток', icon: '🚽', price: 70, desc: 'Котики справляють потреби саме сюди — і не на підлогу. Повний — збирай совком' },
   fountain: { name: 'Водний фонтанчик', icon: '⛲', price: 350, desc: 'Замінює миску з водою: котики люблять живучу воду — фонтанчик тримає її повною сам, глечик більше не потрібен' },
