@@ -166,6 +166,10 @@ export interface BrainHooks {
   meet(a: Brain, b: Brain): Meeting
   /** зустріч скінчилася */
   parted(a: Brain, b: Brain, kind: Meeting): void
+  /** застрягла біля легкого предмета — відсунути носом на (dx, dz); false — не вийшло (тоді перелізе) */
+  nudge?(b: Brain, id: PlaceId, dx: number, dz: number): boolean
+  /** перелізла через предмет, що заважав */
+  climbedOver?(b: Brain, id: PlaceId | undefined): void
   /** малюк уперше п'є мамине молоко */
   milk?(baby: Brain, mom: Brain): void
   /** мама привела малюка, що відбився */
@@ -218,6 +222,12 @@ const rand = (a: number, b: number) => a + Math.random() * (b - a)
 
 /** стрибок на меблі чи з них: тривалість, с, і висота дуги над вищою точкою */
 const JUMP_TIME = 0.5
+/** висота дуги, коли тваринка перелазить через предмет */
+const OVER_ARC = 0.9
+/** які предмети тваринка може відсунути носом (решту — перелізти) */
+const NUDGE = new Set(['chew', 'sand', 'water'])
+/** дії, де ціль — інша тваринка чи м'ячик, що рухаються */
+const CHASING = new Set<string>(['meet', 'await', 'follow', 'chase', 'nurse', 'fetch', 'eatHand', 'ball', 'approach', 'beg'])
 
 /** наскільки близько треба підійти, щоб дія почалась */
 const arriveOf = (kind: string) => ['ball', 'eatHand', 'chase', 'meet', 'follow'].includes(kind) ? 0.05 : kind === 'eat' ? 0.75 : 0.2
@@ -264,6 +274,14 @@ export class Brain {
   roamT = 0
   /** коли знову можна підказати, що гризе клітку */
   private gnawSaid = 0
+  /** скільки часу поспіль майже не просувається вперед (уперлась у предмет) */
+  private stuckT = 0
+  private stuckAt: { x: number; z: number } | null = null
+  /** задум, у якому вже застрягала */
+  private stuckAct: unknown = null
+  /** перелізає через предмет: перешкоди не діють, тіло дугою вгору */
+  private over: { t: number; dur: number } | null = null
+
   /** уже казали, що малюк п'є молоко */
   private milkSaid = false
 
@@ -314,7 +332,9 @@ export class Brain {
       const arc = this.jumpsOn(r) ? 4 * JUMP_ARC * k * (1 - k) : 0
       return THREE.MathUtils.lerp(L[a.lvl].y, L[b.lvl].y, k) + arc
     }
-    return L[this.lvl]?.y ?? 0
+    const o = this.over
+    const hop = o ? 4 * OVER_ARC * this.p.look.size * (o.t / o.dur) * (1 - o.t / o.dur) : 0
+    return (L[this.lvl]?.y ?? 0) + hop
   }
 
   get climbing() {
@@ -1629,7 +1649,7 @@ export class Brain {
   private move(dt: number, pace: number) {
     const a = this.act
     this.speed = 0
-    if (a.phase !== 'go') return
+    if (a.phase !== 'go') { this.over = null; this.stuckT = 0; this.stuckAt = null; return }
     if (this.climb) return this.stepClimb(dt, pace)
     const pl = this.place
     const tl = Math.min(a.lvl ?? this.lvl, pl.levels.length - 1)
@@ -1708,7 +1728,12 @@ export class Brain {
     this.speed = pace
 
     const inProp = a.kind === 'wheel' || a.kind === 'tunnel'
-    if (!inProp) {
+    const x0 = this.x - (dx / d) * step, z0 = this.z - (dz / d) * step
+    if (this.over) {
+      // перелазить: перешкоди-предмети не діють, лише стінки
+      this.over.t += dt
+      if (this.over.t >= this.over.dur) this.over = null
+    } else if (!inProp) {
       for (const o of pl.eq.obstacles) {
         // перешкода діє лише на своєму поверсі: гризак на полиці внизу не заважає
         if ((o.lvl ?? 0) !== this.lvl) continue
@@ -1723,9 +1748,45 @@ export class Brain {
           this.z += (ox / od) * step * 0.7 * sign
         }
       }
-      if (this.lvl === 0) this.collideBoxes(step, dx / d, dz / d)
     }
+    if (!inProp && this.lvl === 0) this.collideBoxes(step, dx / d, dz / d)
     this.clampIn()
+    this.unstick(dt, step, x0, z0, dx / d, dz / d)
+  }
+
+  /** уперлась у предмет і стоїть: легкий — відсуває носом, решту — перелазить */
+  private unstick(dt: number, step: number, x0: number, z0: number, ux: number, uz: number) {
+    void x0; void z0
+    // іде до сусідки, мами чи м'ячика: впритул до них — це не «застрягла» (а здалеку, через предмет, — так)
+    const close = CHASING.has(this.act.kind) && Math.hypot(this.act.tx - this.x, this.act.tz - this.z) < 0.5
+    if (this.over || this.climb || step < 0.001 || close) { this.stuckAt = null; this.stuckT = 0; return }
+    // за 1.2 с майже не зрушила з місця (тремтить, упершись) — застрягла
+    if (!this.stuckAt) { this.stuckAt = { x: this.x, z: this.z }; this.stuckT = 0; return }
+    this.stuckT += dt
+    if (this.stuckT < 1.2) return
+    const moved = Math.hypot(this.x - this.stuckAt.x, this.z - this.stuckAt.z)
+    this.stuckAt = { x: this.x, z: this.z }
+    this.stuckT = 0
+    if (moved > 0.35) return
+    // у цьому ж задумі вже застрягала — і відсувала, й перелазила: передумує, займається іншим
+    if (this.stuckAct === this.act) { this.decide(); return }
+    this.stuckAct = this.act
+    // який предмет заважає: найближчий попереду
+    let o: Obstacle | undefined, best = Infinity
+    for (const q of this.place.eq.obstacles) {
+      // у квартирі ніжки меблів не перелазимо — лише предмети
+      if ((q.lvl ?? 0) !== this.lvl || (this.place.roam && !q.id)) continue
+      const ox = q.x - this.x, oz = q.z - this.z
+      const dist = Math.hypot(ox, oz) - q.r
+      if (dist < 0.8 && ox * ux + oz * uz > -0.2 && dist < best) { best = dist; o = q }
+    }
+    // уперлась у стінку хатинки чи тунелю — нема що відсувати: передумує й займається іншим
+    if (!o) { this.decide(); return }
+    // відсунути легкий предмет носом — у бік руху
+    if (o.id && NUDGE.has(baseOf(o.id)) && Math.random() < 0.6 && this.hooks.nudge?.(this, o.id, ux * 0.7, uz * 0.7)) return
+    // перелізти: невелика дуга через предмет
+    this.over = { t: 0, dur: 0.7 + o.r * 0.6 }
+    this.hooks.climbedOver?.(this, o.id)
   }
 
   /** перша річ на цьому поверсі, що стоїть на прямій до (gx, gz); обхідна точка біля неї — або null.

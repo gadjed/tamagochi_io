@@ -5,7 +5,8 @@ import type { Cage } from '../state'
 import { at, ball, box, capsule, cyl, mat } from './prims'
 
 /** кругла перешкода; lvl — на якому поверсі (без нього — на дні чи підлозі) */
-export interface Obstacle { x: number; z: number; r: number; lvl?: number }
+/** id — предмет, якому належить перешкода: легкий тваринка може відсунути носом */
+export interface Obstacle { x: number; z: number; r: number; lvl?: number; id?: PlaceId }
 
 export function foodMesh(id: FoodId): THREE.Object3D {
   const g = new THREE.Group()
@@ -148,7 +149,9 @@ export class Equipment {
     /** усі копії предмета (гамаків, гризаків може бути кілька) */
     const each = (id: ItemId) => c.owned.filter((o) => baseOf(o) === id)
     /** поставити предмет на його місце й повернути; userData.item — щоб рукою можна було взяти й переставити */
+    let cur: PlaceId | undefined
     const put = (id: PlaceId, g: THREE.Object3D) => {
+      cur = id
       const p = P(id)
       g.position.set(p.x, levelY[p.lvl] ?? 0, p.z)
       g.rotation.y = ((p.rot ?? 0) * Math.PI) / 2
@@ -159,7 +162,7 @@ export class Equipment {
     /** кругла перешкода, зсунута в осях предмета */
     const obstacle = (p: Placement, dx: number, dz: number, r: number) => {
       const q = turn(p, dx, dz)
-      this.obstacles.push({ x: q.x, z: q.z, r, lvl: p.lvl })
+      this.obstacles.push({ x: q.x, z: q.z, r, lvl: p.lvl, id: cur })
     }
 
     if (builtins) {
@@ -193,7 +196,7 @@ export class Equipment {
         this.waterFull = 0.22
         this.drinker.add(bowl(0x748ffc), this.water)
         const wp = put('water', this.drinker)
-        this.obstacles.push({ x: wp.x, z: wp.z, r: 0.6 })
+        this.obstacles.push({ x: wp.x, z: wp.z, r: 0.6, id: 'water' })
       }
       if (!this.drinker.parent) this.root.add(this.drinker)
     }

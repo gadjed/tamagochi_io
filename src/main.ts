@@ -7,7 +7,7 @@ import {
   baseOf, BUILTINS, CAGE_PRICE, EXPAND_PRICE, FOODS, isBuiltin, isMulti, ITEMS, MAX_CAGES, placeDef, SLOT_STEP, SPECIES, TIER_PRICE,
   type FoodId, type PlaceId, type Placement, type Species,
 } from './config'
-import { autoPlace, copyLimit, freeCopy, moveItem, placeBlocker, snapWall } from './layout'
+import { autoPlace, copyLimit, freeCopy, moveItem, placeBlocker, resolve, snapWall } from './layout'
 import { DECOR, decorBlocker, defaultDecor, freeFloorSpot, type DecorItem } from './decor'
 import {
   FEEDER_REFILL, FEEDER_STOCK, GEAR_SPOT, CAT_CONCEIVE, canCourt, catFertility, catHomeBlocker, catLife, catPregnancy, catScale,
@@ -523,6 +523,8 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   /** про молоко й нагляд мами кажемо раз на маму за сесію */
   const milkSaid = new Set<number>()
   const fetchSaid = new Set<number>()
+  /** хто вже відсував предмети — кажемо раз */
+  const nudgeSaid = new Set<number>()
   /** клітки, де вже підказали, що сінниця порожня */
   const hayWarned = new Set<number>()
   const noBabyWarned = new Set<string>()
@@ -543,6 +545,25 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       else if (hungry) ui.toast(`${FOODS[id].icon} ${p.name}: смакота! +5 🪙`)
       save()
     },
+    nudge(b: Brain, id: PlaceId, dx: number, dz: number) {
+      const pe = pets.get(b.p.id)
+      if (!pe) return false
+      const ce = pe.ce
+      const area = areaOf(ce)
+      const cur = ce.cage.place?.[id] ?? resolve(area, ce.cage)[id]
+      if (!cur) return false
+      const at = { ...cur, x: cur.x + dx, z: cur.z + dz }
+      if (placeBlocker(area, ce.cage, id, at)) return false
+      ce.cage.place = { ...ce.cage.place, [id]: at }
+      syncArea(ce)
+      sound.play('plop')
+      if (!nudgeSaid.has(b.p.id)) {
+        nudgeSaid.add(b.p.id)
+        ui.toast(`👃 ${b.p.name} відсунула носом ${placeDef(id).name.toLowerCase()}, щоб пройти`)
+      }
+      return true
+    },
+    climbedOver() {},
     milk(baby: Brain, mom: Brain) {
       if (milkSaid.has(mom.p.id)) return
       milkSaid.add(mom.p.id)

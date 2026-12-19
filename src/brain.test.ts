@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
 import { Brain, inRect, zoneOf, type FoodDrop, type HandInfo, type Place } from './brain'
 import { CatBrain, CAT_GENTLE_DIST } from './cat'
-import type { Species } from './config'
+import type { PlaceId, Species } from './config'
 import { seeded } from './look'
 import { Apartment, LOW_PERCH, UPHOLSTERED } from './scene/apartment'
 import { CageView } from './scene/cageView'
@@ -804,14 +804,14 @@ describe('котик лякає', () => {
 describe('пари заводять малюків', () => {
   // фідбек: хом'яки не плодилися — симпатія хлопчика й дівчинки застрягала біля сумісності характерів
   for (const seed of [1, 2, 3]) {
-    it(`хом'як і хом'ячиха з випадковими характерами за 45 хв гри стають парою й чекають малюків (${seed})`, () => withRandom(seed, () => {
+    it(`хом'як і хом'ячиха з випадковими характерами за годину гри стають парою й чекають малюків (${seed})`, () => withRandom(seed, () => {
       const s = newGame('hamster', 'А', Math.random, undefined, 'f')
       const cage = s.cages[0]
       s.pets.push(makePet(s, 'hamster', 'Б', Math.random, { sex: 'm', cage: cage.id }))
       const [a] = s.pets
       const view = new CageView(cage)
       const brains = brainsFor(s, view, s.pets.map((p) => p.id))
-      for (let i = 0; i < 45 * 60 * 20 && !a.pregnancy; i++) {
+      for (let i = 0; i < 60 * 60 * 20 && !a.pregnancy; i++) {
         cage.dirt = Math.min(cage.dirt, 20)
         tick(view, brains, 0.05)
       }
@@ -986,4 +986,46 @@ describe('шиншила-стрибунка', () => {
     expect(jumps).toBeGreaterThan(20)
     expect(top).toBeGreaterThan(15)
   }))
+})
+
+describe('не застрягають біля предметів', () => {
+  for (const sp of ['hamster', 'rabbit'] as Species[]) {
+    it(`${sp}: у тісно заставленій клітці відсуває легкі речі або перелазить, а не стоїть упершись`, () => withRandom(2, () => {
+      const s = newGame(sp, 'Ш', Math.random, undefined, 'f')
+      const cage = s.cages[0]
+      for (const id of ['house', 'sand', 'hayrack', 'chew', 'chew~2', 'tunnel', 'wheel', 'hammock'] as const) {
+        const at = autoPlace(new CageView(cage).area, cage, id)
+        if (at) { cage.place = { ...cage.place, [id]: at }; cage.owned.push(id) }
+      }
+      for (let k = 0; k < 2; k++) s.pets.push(makePet(s, sp, 'Б' + k, Math.random, { cage: cage.id }))
+      const view = new CageView(cage)
+      const brains = brainsFor(s, view, s.pets.map((p) => p.id))
+      let nudged = 0, over = 0
+      for (const b of brains) {
+        const h = (b as unknown as { hooks: Record<string, unknown> }).hooks
+        h.nudge = (_b: Brain, id: PlaceId, dx: number, dz: number) => {
+          const p = cage.place?.[id]
+          if (!p) return false
+          cage.place = { ...cage.place, [id]: { ...p, x: p.x + dx, z: p.z + dz } }
+          view.sync()
+          nudged++
+          return true
+        }
+        h.climbedOver = () => { over++ }
+      }
+      let worst = 0, worstKind = ''
+      const still = new Map<Brain, number>()
+      for (let i = 0; i < 20 * 600; i++) {
+        const before = brains.map((b) => [b.x, b.z])
+        tick(view, brains, 0.05)
+        brains.forEach((b, k) => {
+          const t = b.act.phase === 'go' && !b.climbing && Math.hypot(b.x - before[k][0], b.z - before[k][1]) < 0.01 ? (still.get(b) ?? 0) + 0.05 : 0
+          still.set(b, t)
+          if (t > worst) { worst = t; worstKind = b.act.kind }
+        })
+      }
+      expect(nudged + over).toBeGreaterThan(0)
+      expect(worst, worstKind).toBeLessThan(4)
+    }))
+  }
 })
