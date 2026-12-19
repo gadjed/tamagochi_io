@@ -64,12 +64,6 @@ export function fit(f: Family, t: Traits) {
   return Math.round(Math.max(0, Math.min(100, 55 + (w ? v / w : 0) * 45)))
 }
 
-/** котик характеру не має — характер «з вигляду»: кошеня веселе, улюблена іграшка підказує */
-export function catTraits(c: Cat): Traits {
-  const r = (k: number) => 30 + ((c.seed >>> k) % 50)
-  return { bravery: r(1), curiosity: r(5), gluttony: r(9), playfulness: isKitten(c) ? 85 : r(13), affection: r(17) }
-}
-
 /** три родини-анкети: найкраще вбрана і дві інші; кожен раз трохи різні */
 export function offers(t: Traits, rnd: () => number = Math.random): { family: Family; fit: number }[] {
   const all = FAMILIES.map((family) => ({ family, fit: fit(family, t), r: rnd() }))

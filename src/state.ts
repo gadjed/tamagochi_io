@@ -2,7 +2,7 @@ import { ADULT_AGE, INGREDIENTS, SPECIES, type FoodId, type ItemId, type OwnedId
 import { APP_VERSION } from './release'
 import type { Heap } from './heaps'
 import type { Rehomed } from './rehome'
-import { FEEDER_STOCK, makeCat, randomToy, type CatGear, type CatSex, type CatToy } from './cats'
+import { FEEDER_STOCK, makeCat, randomToy, traitsOf, type CatGear, type CatSex, type CatToy } from './cats'
 import type { DecorItem } from './decor'
 import { emptyGoals, type Goals } from './goals'
 import { rollLook, seeded, type Look } from './look'
@@ -108,6 +108,8 @@ export interface Cat {
   fav?: CatToy
   /** стерилізований: кошенят не буде, рідше бʼється */
   fixed?: boolean
+  /** характер, як у тваринок: ласкавий терпить гладження довше, грайливий — ганяє іграшки, цікавий — лазить усюди */
+  traits?: Traits
 }
 
 /** старе збереження: один котик зі своїми мисками */
@@ -333,7 +335,11 @@ export function migrate(raw: Save | SaveV1): Save {
   }
   s.catBowls ??= { bowl: 0, water: 0 }
   s.feederStock ??= FEEDER_STOCK
-  for (const c of s.cats) c.fav ??= randomToy(seeded(c.seed))
+  for (const c of s.cats) {
+    c.fav ??= randomToy(seeded(c.seed))
+    // характер котикам — з 0.12.15: старим — сталий, із вигляду (seed)
+    c.traits ??= traitsOf(c)
+  }
   s.room ??= makeRoom()
   s.scoop ??= { poops: 0, food: [] }
   s.settings ??= {}

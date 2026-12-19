@@ -14,10 +14,10 @@ import { bioBlocker, getRel, homeBlocker, relKey, relLabel } from './social'
 import { catSpace, FIX_PRICE, UNFIX_PRICE, fixBlocker, homeBlock, leftText, PILL_PRICE, pillLeft, takePill } from './breeding'
 import { cageBlocker, cageById, canPay, pay, petById, type Pet, type Save, type Sex, type TrickId } from './state'
 import { sound } from './sound'
-import { CAT_ADULT, CAT_GEAR, CAT_MAX, CAT_PRICE, catPregnancy, catScale, isKitten, type CatGear, type CatSex } from './cats'
+import { CAT_ADULT, CAT_GEAR, CAT_MAX, CAT_PRICE, catPregnancy, catScale, isKitten, traitsOf, type CatGear, type CatSex } from './cats'
 import { Preview } from './scene/preview'
 import { copyLimit, countOf, freeCopy } from './layout'
-import { cardText, catTraits, familyOf, offers, rehomeBlocker, type Family } from './rehome'
+import { cardText, familyOf, offers, rehomeBlocker, type Family } from './rehome'
 
 const TOOLS: { id: Tool; icon: string; name: string; hint: string }[] = [
   { id: 'hand', icon: '✋', name: 'Рука', hint: 'Затисни і повільно водь по тваринці чи котику, щоб погладити. Клік — вибрати тваринку, а по котику — відкрити його «Характер». Затисни на предметі (миска, м\'ячик, будиночок, тарілка чи чашка в квартирі…) — переставиш, R — повернути' },
@@ -58,6 +58,18 @@ const TRAITS = [
 ] as const
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector<T>(sel)!
+
+/** що характер означає для котика — одним реченням */
+function catTraitNote(t: Record<(typeof TRAITS)[number][0], number>) {
+  const out: string[] = []
+  if (t.affection >= 65) out.push('ласкавий — довго муркоче на руках')
+  else if (t.affection <= 35) out.push('гордий — гладити недовго, і шкодить частіше')
+  if (t.playfulness >= 65) out.push('грайливий — ганяє іграшки й тигидиків')
+  if (t.curiosity >= 65) out.push('цікавий — лазить по меблях і зазирає в клітки')
+  if (t.gluttony >= 65) out.push('ненажера — рано йде до миски й випрошує')
+  if (t.bravery >= 70 && t.affection < 50) out.push('задирака — частіше бʼється')
+  return out.length ? `Характер: ${out.join('; ')}.` : 'Характер урівноважений: усього потроху.'
+}
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`
 
@@ -863,7 +875,7 @@ export class UI {
     if (!w) return
     const no = rehomeBlocker(this.s, w)
     if (no) return this.toast(`🏡 Поки не можна: ${no}`)
-    this.rehome = { who, id, offers: offers(p ? p.traits : catTraits(c!)) }
+    this.rehome = { who, id, offers: offers(p ? p.traits : traitsOf(c!)) }
     this.modal = 'rehome'
     this.render()
   }
@@ -956,6 +968,7 @@ export class UI {
     const mom = c.mom ? s.cats.find((x) => x.id === c.mom) : undefined
     const kids = s.cats.filter((k) => k.mom === c.id)
     const st = c.stats
+    const T = traitsOf(c)
     const bar = (icon: string, name: string, v: number) =>
       `<div class="bar wide"><span>${icon} ${name}</span><div><em style="width:${Math.round(v)}%"></em></div><b>${Math.round(v)}</b></div>`
     const age = isKitten(c) ? `кошеня, підросло на ${Math.round(((c.age ?? CAT_ADULT) / CAT_ADULT) * 100)}%` : 'дорослий вік'
@@ -969,6 +982,10 @@ export class UI {
       <p class="muted">${c.sex === 'f' ? 'Кішечка' : 'Котик'} · ${age}${mom ? ` · мама: ${esc(mom.name)}` : ''}</p>
       ${c.pregnancy ? `<p>🤰 Чекає кошенят: ${Math.round(catPregnancy(c) * 100)}%</p>` : ''}
       ${kids.length ? `<p>Кошенята: ${kids.map((k) => `<button class="link" data-open-cat="${k.id}">${esc(k.name)} ${sexIcon(k.sex)}</button>`).join(', ')}</p>` : ''}
+      ${TRAITS.map(([id, name]) => `
+        <div class="bar wide"><span>${name}</span><div><em style="width:${T[id]}%"></em></div><b>${T[id]}</b></div>`).join('')}
+      <p class="muted">${catTraitNote(T)}</p>
+      <h3>Зараз</h3>
       ${bar('🍽️', 'Ситість', st.satiety)}
       ${bar('💧', 'Вода', st.hydration)}
       ${bar('⚡', 'Енергія', st.energy)}

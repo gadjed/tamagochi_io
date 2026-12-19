@@ -4,7 +4,7 @@ import { inRect, pushOut, randomPoint, type Brain, type Place, type Rect } from 
 import { NavGrid } from './nav'
 import { Apartment, CAT_BOWL, CAT_WATER, edgeOf, type Perch } from './scene/apartment'
 import { DECOR, DISHES, type DecorKind } from './decor'
-import { CAT_POOP_SEC, CAT_TOYS, GEAR_SPOT, catScale, isKitten, toyLove } from './cats'
+import { CAT_POOP_SEC, CAT_TOYS, GEAR_SPOT, catScale, isKitten, toyLove, traitsOf } from './cats'
 import { clamp } from './sim'
 import type { Cat } from './state'
 
@@ -402,25 +402,30 @@ export class CatBrain {
   decide() {
     if (this.perch) return this.decideUp()
     const st = this.cat.stats
-    const opts: [CatKind, number][] = [['idle', 12], ['walk', 30], ['sit', 12], ['groom', 30]]
+    // характер: 0.5…1.5 — наскільки риса підсилює звичку
+    const T = traitsOf(this.cat)
+    const k = (v: number) => 0.5 + v / 100
+    const opts: [CatKind, number][] = [['idle', 12], ['walk', 30 * k(T.curiosity)], ['sit', 12], ['groom', 30]]
     const home = this.home
     if (home) {
-      // котик — не ангел: стрибає на меблі, дере диван, скидає вазони
-      if (this.perchCd <= 0) opts.push(['perch', 26])
-      if (this.scratchCd <= 0) opts.push(['scratch', 12])
-      if (this.knockCd <= 0 && home.plants.some((p) => !p.down)) opts.push(['knock', 9])
+      // котик — не ангел: стрибає на меблі, дере диван, скидає вазони; цікавий — частіше, ласкавий — менше шкодить
+      if (this.perchCd <= 0) opts.push(['perch', 26 * k(T.curiosity)])
+      if (this.scratchCd <= 0) opts.push(['scratch', 12 * k(100 - T.affection)])
+      if (this.knockCd <= 0 && home.plants.some((p) => !p.down)) opts.push(['knock', 9 * k(T.curiosity) * k(100 - T.affection)])
     }
-    if (st.satiety < 60) opts.push(this.env.bowls.bowl > 3 ? ['eat', 90 - st.satiety] : ['beg', (60 - st.satiety) * 0.8])
+    // ненажера хоче їсти раніше й випрошує наполегливіше
+    const hungryAt = 50 + T.gluttony * 0.25
+    if (st.satiety < hungryAt) opts.push(this.env.bowls.bowl > 3 ? ['eat', 30 + hungryAt - st.satiety] : ['beg', (hungryAt - st.satiety) * 0.8 * k(T.gluttony)])
     if (st.hydration < 60) opts.push(this.env.bowls.water > 3 ? ['drink', 90 - st.hydration] : ['beg', (60 - st.hydration) * 0.8])
     // іграшки: кошенята граються весь час, дорослі — коли нудно
     const toys = this.toys()
     // є улюблена — грається охочіше; лише чужі — не дуже
     const love = Math.max(0, ...toys.map((d) => toyLove(this.cat, d.kind)))
     if (toys.length && this.toyCd <= 0 && st.energy > 20) {
-      opts.push(['toy', ((this.kitten ? 45 : 12) + (100 - st.fun) * 0.3) * (love > 1 ? 1.4 : 0.6)])
+      opts.push(['toy', ((this.kitten ? 45 : 12) + (100 - st.fun) * 0.3) * (love > 1 ? 1.4 : 0.6) * k(T.playfulness)])
     }
     // тигидик: коли є енергія — раптове шалене ганяння по квартирі; від нудьги частіше
-    if (this.zoomCd <= 0 && st.energy > 45) opts.push(['zoom', (this.kitten ? 18 : 10) + (st.fun < 40 ? 8 : 0)])
+    if (this.zoomCd <= 0 && st.energy > 45) opts.push(['zoom', ((this.kitten ? 18 : 10) + (st.fun < 40 ? 8 : 0)) * k(T.playfulness)])
     // кошеня тримається біля мами
     if (this.kitten && this.momBrain()) opts.push(['walk', 25])
     const mate = this.courtCd <= 0 ? this.env.mate?.() : undefined
@@ -428,13 +433,13 @@ export class CatBrain {
     // витівки: почухатися, витягнутися, вигнути спину, перекинутися, полежати на боці
     opts.push(['itch', 3], ['rearLick', 2], ['stretch', 2], ['arch', 2], ['roll', 1])
     if (st.energy > 30) opts.push(['lieSide', 2])
-    if (this.lickCd <= 0 && this.lickPartner()) opts.push(['lick', 3])
+    if (this.lickCd <= 0 && this.lickPartner()) opts.push(['lick', 3 * k(T.affection)])
     // бійка: дорослі коти іноді сваряться — якщо поруч є з ким посваритися; стерилізовані — втричі рідше
-    if (this.fightCd <= 0 && !this.kitten && st.energy > 40 && this.rivalNear()) opts.push(['fight', this.cat.fixed ? 3 : 10])
+    if (this.fightCd <= 0 && !this.kitten && st.energy > 40 && this.rivalNear()) opts.push(['fight', (this.cat.fixed ? 3 : 10) * k(T.bravery) * k(100 - T.affection)])
     if (st.energy < 50) opts.push(['sleep', (60 - st.energy) * 2])
-    if (this.cageCd <= 0 && this.env.cages().length) opts.push(['watch', 20])
+    if (this.cageCd <= 0 && this.env.cages().length) opts.push(['watch', 20 * k(T.curiosity)])
     const buddy = this.playCd <= 0 ? this.playmate() : undefined
-    if (buddy && st.energy > 25) opts.push(['play', 70])
+    if (buddy && st.energy > 25) opts.push(['play', 70 * k(T.playfulness)])
     let r = Math.random() * opts.reduce((n, o) => n + o[1], 0)
     let kind: CatKind = 'idle'
     for (const [k, w] of opts) if ((r -= w) <= 0) { kind = k; break }
@@ -718,7 +723,8 @@ export class CatBrain {
     }
     // рука: гладити — муркоче і нікуди не йде
     // терпіння: котик любить ласку, але не безкінечно — кошеня й сите котяче «досить» швидше
-    const petLimit = this.kitten ? 10 : 14
+    // ласкавий терпить довго (до ~22 с), відлюдькуватий — недовго (~8 с)
+    const petLimit = this.petLimit
     if (h.tool === 'hand' && h.pressed && h.overCat && this.annoyT > 0) {
       // ще сердиться — не дається, відходить
       if (this.kind !== 'flee') this.flee(h)
@@ -1320,12 +1326,17 @@ export class CatBrain {
     return this.env.roamers().some((b) => b.lvl > 0 && Math.abs(b.base - p.y) < 0.5 && inRect(p.top, b.x, b.z, 1))
   }
 
+  /** скільки секунд поспіль терпить ласку */
+  get petLimit() {
+    return 8 + traitsOf(this.cat).affection * 0.14 - (this.kitten ? 2 : 0)
+  }
+
   /** значок над котиком */
   icon() {
     const st = this.cat.stats
     if (this.kind === 'play') return this.phase === 'do' ? '🧶' : null
     if (this.annoyT > 0) return '😾'
-    if (this.kind === 'petted') return this.petT > (this.kitten ? 7 : 9.8) ? '😒' : '😻'
+    if (this.kind === 'petted') return this.petT > this.petLimit * 0.7 ? '😒' : '😻'
     if (this.kind === 'flee') return '😾'
     if (this.kind === 'zoom') return '💨'
     if ((this.kind === 'knock' || this.kind === 'swipe') && this.phase === 'do') return '😼'

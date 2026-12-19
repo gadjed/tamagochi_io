@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { CatBrain, type CatEvent } from './cat'
 import {
-  CAT_ADULT, CAT_MAX, FEEDER_STOCK, canMate, catLife, catScale, conceiveCat, isKitten, makeCat, tickCatTech,
+  CAT_ADULT, CAT_MAX, FEEDER_STOCK, canMate, catLife, catScale, conceiveCat, isKitten, makeCat, tickCatTech, traitsOf,
 } from './cats'
 import type { DecorItem } from './decor'
 import { Apartment, CAT_BOWL } from './scene/apartment'
@@ -100,7 +100,9 @@ describe('котики', () => {
     s2.cats.push(makeCat(s2.nextId++, Math.random, 'm'))
     const withPost = live(s2, [{ id: 1, kind: 'post', x: 18, z: 25, lvl: 0 }], 1800)
     expect(withPost.kinds.get('scratch') ?? 0).toBeGreaterThan(0)
-    expect(withPost.events.filter((e) => e.kind === 'scratch').length).toBeLessThanOrEqual(1)
+    // хіба зрідка (5%) — один підхід до меблів, а це до ~5 ударів лапою; без дряпалки — набагато більше
+    expect(withPost.events.filter((e) => e.kind === 'scratch').length).toBeLessThanOrEqual(6)
+    expect(withPost.events.filter((e) => e.kind === 'scratch').length).toBeLessThan(without.events.filter((e) => e.kind === 'scratch').length)
   }))
 
   it('спить у своїй лежанці, якщо її купили', () => withRandom(4, () => {
@@ -342,5 +344,45 @@ describe('фідбек 0.12.11', () => {
     expect(events.some((e) => e.kind === 'petEnough' && e.stage === 'bite')).toBe(true)
     expect(cat.annoyT).toBeGreaterThan(0)
     expect(cat.kind).not.toBe('petted')
+  }))
+})
+
+describe('характер котика', () => {
+  it('новий котик має характер; старе збереження — сталий із seed; кошеня — у батьків', () => withRandom(12, () => {
+    const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    const tom = makeCat(s.nextId++, Math.random, 'm'), queen = makeCat(s.nextId++, Math.random, 'f')
+    expect(tom.traits).toBeDefined()
+    const old = { ...makeCat(99, Math.random, 'm'), traits: undefined }
+    expect(traitsOf(old)).toEqual(traitsOf(old))
+    tom.traits = { bravery: 90, curiosity: 90, gluttony: 90, playfulness: 90, affection: 90 }
+    queen.traits = { bravery: 80, curiosity: 80, gluttony: 80, playfulness: 80, affection: 80 }
+    s.cats.push(tom, queen)
+    conceiveCat(queen, tom)
+    const kits = catLife(s, 1000).flatMap((b) => b.kittens)
+    for (const k of kits) for (const v of Object.values(k.traits!)) expect(v).toBeGreaterThan(60)
+  }))
+
+  it('ласкавий котик терпить гладження довше за гордого', () => withRandom(13, () => {
+    const time = (affection: number) => {
+      const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+      s.cats.push(makeCat(s.nextId++, Math.random, 'm', { traits: { bravery: 50, curiosity: 50, gluttony: 50, playfulness: 50, affection } }))
+      const apt = new Apartment()
+      apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+      const cat = new CatBrain(s.cats[0], { place: apt, bowls: s.catBowls, roamers: () => [], cages: () => [] })
+      let t = 0
+      while (cat.annoyT <= 0 && t < 60) { cat.update(0.05, { x: cat.x, z: cat.z, speed: 1, inRoom: true, tool: 'hand', pressed: true, overCat: true }); t += 0.05 }
+      return t
+    }
+    expect(time(95)).toBeGreaterThan(time(10) + 8)
+  }))
+
+  it('грайливий котик грається іграшками частіше за лінивого', () => withRandom(14, () => {
+    const toyT = (playfulness: number) => {
+      const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+      s.cats.push(makeCat(s.nextId++, Math.random, 'm', { fav: 'mouse', traits: { bravery: 50, curiosity: 50, gluttony: 50, playfulness, affection: 50 } }))
+      const r = live(s, [{ id: 1, kind: 'mouse', x: 10, z: 12, lvl: 0 }], 1200)
+      return r.kinds.get('toy') ?? 0
+    }
+    expect(toyT(95)).toBeGreaterThan(toyT(10))
   }))
 })

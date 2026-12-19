@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { makeCat } from './cats'
 import { seeded } from './look'
-import { CARD_EVERY, CARD_FIRST, CARD_MAX, cardText, catTraits, dueCards, FAMILIES, fit, offers, rehomeBlocker, sendOff } from './rehome'
+import { CARD_EVERY, CARD_FIRST, CARD_MAX, cardText, dueCards, FAMILIES, fit, offers, rehomeBlocker, sendOff } from './rehome'
 import { conceive, relKey } from './social'
 import { makePet, newGame } from './state'
 
@@ -22,7 +22,6 @@ describe('нова родина', () => {
     expect(o.length).toBe(3)
     expect(new Set(o.map((x) => x.family.id)).size).toBe(3)
     expect(o.some((x) => x.family.id === 'cook')).toBe(true)
-    expect(catTraits(makeCat(1, seeded(1), 'f', { age: 0 })).playfulness).toBe(85)
   })
 
   it('не можна: єдину тваринку, малюка, вагітну, на вигулі, маму з малими', () => {

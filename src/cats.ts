@@ -1,6 +1,6 @@
 // Котики: купівля, стать, кошенята, речі для котиків. Чиста логіка без three.js
 import { catCrowding, fedLitter, fertility, homeBlock, litterFit, catSpace } from './breeding'
-import type { Cat, Save } from './state'
+import type { Cat, Save, Traits } from './state'
 
 export type CatSex = 'm' | 'f'
 
@@ -31,6 +31,28 @@ const KITTEN_NAMES: Record<CatSex, string[]> = {
 export const sexIcon = (c: Pick<Cat, 'sex'>) => (c.sex === 'f' ? '♀' : '♂')
 export const catNoun = (c: Pick<Cat, 'sex'>) => (c.sex === 'f' ? 'кішечка' : 'котик')
 
+const TRAIT_KEYS: (keyof Traits)[] = ['bravery', 'curiosity', 'gluttony', 'playfulness', 'affection']
+
+/** випадковий характер котика (10…95) */
+export function rollCatTraits(rnd: () => number = Math.random): Traits {
+  const t = () => Math.round(10 + rnd() * 85)
+  return { bravery: t(), curiosity: t(), gluttony: t(), playfulness: t(), affection: t() }
+}
+
+/** характер котика; у старих збереженнях (до 0.12.15) — сталий, із seed */
+export function traitsOf(c: Pick<Cat, 'seed' | 'traits'>): Traits {
+  if (c.traits) return c.traits
+  const r = (k: number) => 25 + ((c.seed >>> k) % 60)
+  return { bravery: r(1), curiosity: r(5), gluttony: r(9), playfulness: r(13), affection: r(17) }
+}
+
+/** кошеня — у батьків: середнє з розкидом */
+export function inheritCatTraits(a: Traits, b: Traits, rnd: () => number): Traits {
+  const out = {} as Traits
+  for (const k of TRAIT_KEYS) out[k] = Math.round(Math.max(5, Math.min(100, (a[k] + b[k]) / 2 + (rnd() - 0.5) * 30)))
+  return out
+}
+
 export function makeCat(id: number, rnd: () => number = Math.random, sex: CatSex = rnd() < 0.5 ? 'm' : 'f', o: Partial<Cat> = {}): Cat {
   const names = NAMES[sex]
   return {
@@ -40,6 +62,7 @@ export function makeCat(id: number, rnd: () => number = Math.random, sex: CatSex
     seed: Math.floor(rnd() * 1e9),
     age: CAT_ADULT,
     fav: randomToy(rnd),
+    traits: rollCatTraits(rnd),
     stats: { satiety: 70, hydration: 80, energy: 80, fun: 60, bowel: 0 },
     ...o,
   }
@@ -105,6 +128,7 @@ export function birthKittens(s: Save, mom: Cat, rnd: () => number = Math.random)
     const seed = r < 0.4 ? mom.seed : r < 0.8 && dad ? dad.seed : Math.floor(rnd() * 1e9)
     const kit = makeCat(s.nextId++, rnd, sex, {
       name, seed, age: 0, mom: mom.id,
+      traits: inheritCatTraits(traitsOf(mom), dad ? traitsOf(dad) : traitsOf(mom), rnd),
       stats: { satiety: 80, hydration: 80, energy: 90, fun: 80 },
     })
     out.push(kit)
