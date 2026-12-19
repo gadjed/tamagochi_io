@@ -415,7 +415,8 @@ describe("хом'як гризе клітку", () => {
       b.p.stats.fun = 10
       tick(view, brains, 0.05)
       b.p.stats.fun = 10
-      if (b.act.kind === 'gnaw' && b.act.phase === 'do') {
+      // перший кадр «do» буває далеко від ґрат, якщо шлях загородили, — тоді хом'як одразу передумує
+      if (b.act.kind === 'gnaw' && b.act.phase === 'do' && b.act.t > 0.1) {
         gnawT += 0.05
         // біля стінки клітки
         const L = view.levels[0]
@@ -797,5 +798,79 @@ describe('котик лякає', () => {
     expect(b.act.kind).toBe('flee')
     for (let i = 0; i < 200; i++) tick(apt, [b], 0.05)
     expect(Math.hypot(b.x - cat.x, b.z - cat.z)).toBeGreaterThan(5)
+  }))
+})
+
+describe('пари заводять малюків', () => {
+  // фідбек: хом'яки не плодилися — симпатія хлопчика й дівчинки застрягала біля сумісності характерів
+  for (const seed of [1, 2, 3]) {
+    it(`хом'як і хом'ячиха з випадковими характерами за 45 хв гри стають парою й чекають малюків (${seed})`, () => withRandom(seed, () => {
+      const s = newGame('hamster', 'А', Math.random, undefined, 'f')
+      const cage = s.cages[0]
+      s.pets.push(makePet(s, 'hamster', 'Б', Math.random, { sex: 'm', cage: cage.id }))
+      const [a] = s.pets
+      const view = new CageView(cage)
+      const brains = brainsFor(s, view, s.pets.map((p) => p.id))
+      for (let i = 0; i < 45 * 60 * 20 && !a.pregnancy; i++) {
+        cage.dirt = Math.min(cage.dirt, 20)
+        tick(view, brains, 0.05)
+      }
+      expect(a.pregnancy).toBeTruthy()
+    }))
+  }
+})
+
+describe('фідбек 0.12.11: їжа й ласка', () => {
+  function one(seed: number) {
+    const s = newGame('guinea', 'А', Math.random, undefined, 'f')
+    const cage = s.cages[0]
+    const view = new CageView(cage)
+    const calls: string[] = []
+    const brains = brainsFor(s, view, s.pets.map((p) => p.id))
+    const b = brains[0]
+    Object.assign((b as unknown as { hooks: object }).hooks, {
+      refused: () => calls.push('refused'),
+      petEnough: (_b: Brain, st: string) => calls.push(st),
+    })
+    return { s, cage, view, brains, b, calls, seed }
+  }
+
+  it('нелюбу їжу понюхає й відвернеться — їжа лишається, удруге до неї не йде', () => withRandom(31, () => {
+    const { view, brains, b, calls } = one(31)
+    b.p.stats.satiety = 50
+    const L = view.levels[0]
+    brains.foods.push({ id: b.p.hated, x: (L.minX + L.maxX) / 2, z: 0, mesh: new THREE.Object3D() })
+    for (let i = 0; i < 20 * 60; i++) { tick(view, brains, 0.05); b.p.stats.satiety = Math.min(b.p.stats.satiety, 60) }
+    expect(calls).toContain('refused')
+    expect(calls.filter((c) => c === 'refused').length).toBe(1)
+    expect(brains.foods.length).toBe(1)
+  }))
+
+  it('гладять задовго — «досить», потім набридає: відходить і якийсь час не дається', () => withRandom(32, () => {
+    const { view, brains, b, calls } = one(32)
+    b.p.stats.trust = 80
+    for (let i = 0; i < 20 * 60 && b.annoyT <= 0; i++) {
+      tick(view, brains, 0.05)
+      b.update(0.05, { ...idleHand, x: b.x, z: b.z, speed: 1, inside: true, pressed: true, overPet: true })
+    }
+    expect(calls).toEqual(['enough', 'bite'])
+    expect(b.annoyT).toBeGreaterThan(0)
+    expect(b.act.kind).not.toBe('petted')
+  }))
+
+  it('корм у мисці: голодна тваринка їсть сама, миска меншає', () => withRandom(33, () => {
+    const s = newGame('hamster', 'А', Math.random, undefined, 'f')
+    const cage = s.cages[0]
+    expect(cage.food).toBe(100)
+    const view = new CageView(cage)
+    const brains = brainsFor(s, view, s.pets.map((p) => p.id))
+    const p = brains[0].p
+    p.stats.satiety = 30
+    for (let i = 0; i < 20 * 120; i++) {
+      tickCage(cage, 0.05)
+      for (const b of brains) { tickNeeds(b.p, cage, 0.05, b.asleep, 0); b.update(0.05, idleHand) }
+    }
+    expect(p.stats.satiety).toBeGreaterThan(60)
+    expect(cage.food!).toBeLessThan(100)
   }))
 })

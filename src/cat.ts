@@ -36,6 +36,8 @@ export type CatEvent =
   | { kind: 'held' }
   | { kind: 'dropped'; name?: string }
   | { kind: 'wriggled' }
+  /** гладили задовго: 'enough' — б'є хвостом, 'bite' — кусь і тікає */
+  | { kind: 'petEnough'; stage: 'enough' | 'bite' }
 
 export interface CatHand {
   x: number
@@ -69,6 +71,8 @@ export interface CatEnv {
   others?(): CatBrain[]
   /** з ким зараз можна завести котят (лише котик іде до кішечки) */
   mate?(): CatBrain | undefined
+  /** скільки какульок уже в лотку біля (x, z): котики обирають чистіший */
+  litterLoad?(x: number, z: number): number
 }
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a)
@@ -239,7 +243,12 @@ export class CatBrain {
   private toyTick = 0
   private toyHits = 0
   private toyBored = false
-  private courtCd = 40
+  private courtCd = 120
+  /** скільки поспіль гладять (с): котик терпить недовго, далі — кусь */
+  private petT = 0
+  /** ще стільки секунд сердиться й не дається гладити */
+  annoyT = 0
+  private petWarned = false
   private lickCd = 30
   private zoomCd = 30
   private partner: CatBrain | null = null
@@ -504,7 +513,7 @@ export class CatBrain {
       case 'court': {
         const m = this.env.mate?.()
         if (!m) return this.start('idle', { dur: 2 })
-        this.courtCd = rand(60, 120)
+        this.courtCd = rand(180, 360)
         this.partner = m
         return this.start('court', { tx: m.x, tz: m.z, dur: 4, phase: 'go' })
       }
@@ -589,7 +598,10 @@ export class CatBrain {
 
   /** пора на лоток: є лоток — іде до нього, нема — присадає просто де стоїть */
   private goPoop() {
-    const box = this.gear('litter')[0]
+    // кілька лотків: обирає чистіший і ближчий (і трохи навмання), а не завжди перший
+    const box = this.gear('litter')
+      .map((d) => ({ d, score: Math.hypot(d.x - this.x, d.z - this.z) * 0.15 + (this.env.litterLoad?.(d.x, d.z) ?? 0) * 2 + rand(0, 2) }))
+      .sort((a, b) => a.score - b.score)[0]?.d
     if (box) {
       // стає з боку, обличчям до лотка
       const a = Math.atan2(this.z - box.z, this.x - box.x)
@@ -632,6 +644,11 @@ export class CatBrain {
     const st = this.cat.stats
     this.t += dt
     if (this.kind === 'held') return this.holdTick(dt, h)
+    this.annoyT = Math.max(0, this.annoyT - dt)
+    if (this.kind !== 'petted') {
+      this.petT = Math.max(0, this.petT - dt * 0.5)
+      if (this.petT < 4) this.petWarned = false
+    }
     // рукою 🫳 по котику — на руки (навіть у стрибку чи на меблях)
     if (h.tool === 'carry' && h.pressed && h.overCat && this.kind !== 'flee') return this.pickUp()
     this.playCd -= dt
@@ -700,10 +717,24 @@ export class CatBrain {
       }
     }
     // рука: гладити — муркоче і нікуди не йде
-    if (h.tool === 'hand' && h.pressed && h.overCat) {
+    // терпіння: котик любить ласку, але не безкінечно — кошеня й сите котяче «досить» швидше
+    const petLimit = this.kitten ? 10 : 14
+    if (h.tool === 'hand' && h.pressed && h.overCat && this.annoyT > 0) {
+      // ще сердиться — не дається, відходить
+      if (this.kind !== 'flee') this.flee(h)
+    } else if (h.tool === 'hand' && h.pressed && h.overCat) {
       if (this.kind === 'scratch' || this.kind === 'knock' || this.kind === 'swipe') this.env.event?.({ kind: 'scolded' })
       if (this.kind !== 'petted') this.start('petted', { dur: 999 })
-      if (h.speed > 0.3) st.fun = clamp(st.fun + 5 * dt)
+      this.petT += dt
+      if (this.petT > petLimit) {
+        this.annoyT = 20
+        this.petT = petLimit * 0.5
+        st.fun = clamp(st.fun - 8)
+        this.env.event?.({ kind: 'petEnough', stage: 'bite' })
+        this.flee(h)
+      } else if (this.petT > petLimit * 0.7) {
+        if (!this.petWarned) { this.petWarned = true; this.env.event?.({ kind: 'petEnough', stage: 'enough' }) }
+      } else if (h.speed > 0.3) st.fun = clamp(st.fun + 5 * dt)
     } else if (this.kind === 'petted') this.decide()
     else if (h.tool === 'feather' && h.inRoom && !h.overCat &&
         h.speed > 0.8 && st.energy > 20 &&
@@ -1293,7 +1324,8 @@ export class CatBrain {
   icon() {
     const st = this.cat.stats
     if (this.kind === 'play') return this.phase === 'do' ? '🧶' : null
-    if (this.kind === 'petted') return '😻'
+    if (this.annoyT > 0) return '😾'
+    if (this.kind === 'petted') return this.petT > (this.kitten ? 7 : 9.8) ? '😒' : '😻'
     if (this.kind === 'flee') return '😾'
     if (this.kind === 'zoom') return '💨'
     if ((this.kind === 'knock' || this.kind === 'swipe') && this.phase === 'do') return '😼'

@@ -140,7 +140,7 @@ const BODY: Record<Species, BodyDef> = {
 }
 
 /** стани, про які варто сказати гравцеві значком над головою */
-const ALERT = new Set<Emotion>(['sick', 'scared', 'thirsty', 'hungry', 'tired', 'bored', 'cramped', 'stranger', 'homesick'])
+const ALERT = new Set<Emotion>(['yuck', 'annoyed', 'sick', 'scared', 'thirsty', 'hungry', 'tired', 'bored', 'cramped', 'stranger', 'homesick'])
 /** гарні стани — значок лише на мить, коли настрій щойно покращився */
 const GOOD = new Set<Emotion>(['happy', 'loved', 'calm', 'curious'])
 /** дії, після яких тваринка показує, як їй добре */

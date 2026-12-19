@@ -57,6 +57,13 @@ export function relLabel(v: number) {
 }
 
 export const MATE_REL = 60
+
+/** хлопчик і дівчинка одного виду, дорослі, не родичі, не стерилізовані — їх тягне одне до одного */
+export const suitors = (a: Pet, b: Pet) =>
+  a.species === b.species && a.sex !== b.sex && isAdult(a) && isAdult(b) && !a.fixed && !b.fixed && !isFamily(a, b)
+
+/** наскільки симпатія пари-«залицяльників» тягнеться вище за сумісність характерів */
+export const ATTRACTION = 35
 export const SPAR_REL = -25
 
 /** чому пара за природою не може мати малюків (вид, стать, вік, родичі, здоров'я, симпатія), або null */
@@ -124,16 +131,17 @@ export function meet(s: Save, a: Pet, b: Pet, crowd: number, rnd: () => number =
     return 'spar'
   }
   if (rel >= 25 && rnd() < 0.6) {
-    addRel(s, a, b, 4 - crowd * 4)
+    addRel(s, a, b, 4 + (suitors(a, b) ? 3 : 0) - crowd * 4)
     return 'cuddle'
   }
   // друзі одного виду іноді вилизують одне одного
   if (rel >= 15 && rnd() < 0.35) {
-    addRel(s, a, b, 3)
+    addRel(s, a, b, 3 + (suitors(a, b) ? 2 : 0))
     return 'lick'
   }
-  // обнюхались: стосунки тягнуться до сумісності характерів, у тісноті — гіршають
-  addRel(s, a, b, (c - rel) * 0.15 + 1.5 - crowd * 6)
+  // обнюхались: стосунки тягнуться до сумісності характерів (а хлопчика й дівчинку — тягне вище), у тісноті — гіршають
+  const target = c + (suitors(a, b) ? ATTRACTION : 0)
+  addRel(s, a, b, (target - rel) * 0.15 + 1.5 - crowd * 6)
   return 'sniff'
 }
 

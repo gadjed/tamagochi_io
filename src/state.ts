@@ -84,6 +84,8 @@ export interface Cage {
   dirt: number
   water: number
   hay: number
+  /** корм у мисці 0…100: насипають кліком корму по мисці, тваринки їдять самі */
+  food?: number
 }
 
 /** домашній котик: живе на волі, має свої миски */
@@ -187,7 +189,7 @@ export function makePet(s: Save, species: Species, name: string, rnd: () => numb
 }
 
 export function makeCage(s: Save, slot: number, style = slot % 5, table = slot % 4, tiers = 0): Cage {
-  return { id: s.nextId++, slot, size: 0, tiers, style, table, owned: [], poops: [], dirt: 5, water: 100, hay: 100 }
+  return { id: s.nextId++, slot, size: 0, tiers, style, table, owned: [], poops: [], dirt: 5, water: 100, hay: 100, food: 100 }
 }
 
 /** скільки вміщає совок */
@@ -313,7 +315,11 @@ export function migrate(raw: Save | SaveV1): Save {
     p.tricks = Object.assign({ stand: 0, spin: 0, jump: 0 }, p.tricks)
     p.look ??= rollLook(p.species, seeded(p.seed))
   }
-  for (const c of s.cages) c.tiers ??= 0
+  for (const c of s.cages) {
+    c.tiers ??= 0
+    // миска з кормом з'явилась у 0.12.11: старим кліткам — насипано
+    c.food ??= 100
+  }
   // колись котик жив у квартирі одразу, з лежанкою: він лишається, лежанка — теж
   if (!s.cats) {
     const old = s.cat

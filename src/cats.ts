@@ -13,7 +13,7 @@ export const CAT_ADULT = 1800
 /** вагітність кішки, ігрові секунди */
 export const CAT_PREGNANCY = 900
 /** відпочинок кішки після пологів */
-export const CAT_REST = 1500
+export const CAT_REST = 2400
 /** скільки кошенят у посліді */
 export const CAT_LITTER: [number, number] = [1, 3]
 /** як часто дорослому котику треба справляти потреби, ігрові секунди (кошенята — ще ні) */
@@ -58,9 +58,11 @@ export function canCourt(a: Cat, b: Cat) {
 }
 
 /** пара залицяється, але кошенят не буде через дім: налаштування, таблетки, ліміт, тіснота. Або null */
-export function catHomeBlocker(s: Save, now = Date.now()): string | null {
+export function catHomeBlocker(s: Save, now = Date.now(), mom?: Cat): string | null {
   const home = homeBlock(s, now)
   if (home) return home
+  // поки кошенята малі, мама няньчить їх і нових не заводить
+  if (mom && s.cats.some((k) => k.mom === mom.id && isKitten(k))) return `${mom.name} ще няньчить кошенят`
   if (s.cats.length >= CAT_MAX) return `більше ${CAT_MAX} котиків квартира не вмістить`
   if (fertility(catCrowding(s, isKitten)) <= 0) return 'котикам тісно — не до кошенят. Кожна лежанка — ще одне місце'
   return null
@@ -71,8 +73,11 @@ export const catFertility = (s: Save) => fertility(catCrowding(s, isKitten))
 
 /** чи можуть ці двоє завести котят */
 export function canMate(s: Save, a: Cat, b: Cat, now = Date.now()) {
-  return canCourt(a, b) && !catHomeBlocker(s, now)
+  return canCourt(a, b) && !catHomeBlocker(s, now, a.sex === 'f' ? a : b)
 }
+
+/** шанс, що одне залицяння закінчиться вагітністю */
+export const CAT_CONCEIVE = 0.3
 
 export function conceiveCat(mom: Cat, dad: Cat) {
   mom.pregnancy = { t: 0, dur: CAT_PREGNANCY, father: dad.id }

@@ -311,3 +311,36 @@ describe('котячі технології', () => {
     expect(s.feederStock).toBe(FEEDER_STOCK)
   })
 })
+
+describe('фідбек 0.12.11', () => {
+  it('кілька лотків: котик обирає чистіший, а не завжди перший', () => withRandom(8, () => {
+    const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    s.cats.push(makeCat(s.nextId++, Math.random, 'm'))
+    const gear: DecorItem[] = [
+      { id: 1, kind: 'litter', x: 30, z: 15, lvl: 0 },
+      { id: 2, kind: 'litter', x: 38, z: 18, lvl: 0 },
+    ]
+    const used = new Map<number, number>()
+    for (let n = 0; n < 6; n++) {
+      // перший лоток завалений, другий — чистий
+      const { events } = live(s, gear, 60, { litterLoad: (x) => (x === 30 ? 6 : 0) }, true)
+      for (const e of events) if (e.kind === 'poop' && e.inLitter) { const id = Math.abs(e.x - 30) < 1 ? 1 : 2; used.set(id, (used.get(id) ?? 0) + 1) }
+      s.cats[0].stats.bowel = 100
+    }
+    expect(used.get(2) ?? 0).toBeGreaterThan(used.get(1) ?? 0)
+  }))
+
+  it('котика гладять задовго — набридає: кусь, тікає й якийсь час не дається', () => withRandom(9, () => {
+    const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    s.cats.push(makeCat(s.nextId++, Math.random, 'm'))
+    const apt = new Apartment()
+    apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+    const events: CatEvent[] = []
+    const cat = new CatBrain(s.cats[0], { place: apt, bowls: s.catBowls, roamers: () => [], cages: () => [], event: (e) => events.push(e) })
+    for (let i = 0; i < 20 * 20; i++) cat.update(0.05, { x: cat.x, z: cat.z, speed: 1, inRoom: true, tool: 'hand', pressed: true, overCat: true })
+    expect(events.some((e) => e.kind === 'petEnough' && e.stage === 'enough')).toBe(true)
+    expect(events.some((e) => e.kind === 'petEnough' && e.stage === 'bite')).toBe(true)
+    expect(cat.annoyT).toBeGreaterThan(0)
+    expect(cat.kind).not.toBe('petted')
+  }))
+})

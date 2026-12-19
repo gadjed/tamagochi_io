@@ -139,3 +139,16 @@ describe('місце для котиків', () => {
     expect(catHomeBlocker(s, NOW)).toBeNull()
   })
 })
+
+describe('фідбек 0.12.11: котики плодилися забагато', () => {
+  it('поки кошенята малі, мама нових не заводить', () => {
+    const s = newGame('hamster', 'Х', seeded(1))
+    s.decor = [1, 2, 3].map((id) => ({ id, kind: 'catbed' as const, x: id * 5, z: 0, lvl: 0 }))
+    const tom = makeCat(s.nextId++, seeded(1), 'm'), queen = makeCat(s.nextId++, seeded(2), 'f')
+    s.cats.push(tom, queen)
+    expect(canMate(s, tom, queen, NOW)).toBe(true)
+    s.cats.push(makeCat(s.nextId++, seeded(3), 'f', { age: 0, mom: queen.id }))
+    expect(catHomeBlocker(s, NOW, queen)).toMatch(/няньчить/)
+    expect(canMate(s, tom, queen, NOW)).toBe(false)
+  })
+})

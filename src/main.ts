@@ -10,7 +10,7 @@ import {
 import { autoPlace, moveItem, placeBlocker, snapWall } from './layout'
 import { DECOR, decorBlocker, defaultDecor, freeFloorSpot, type DecorItem } from './decor'
 import {
-  FEEDER_REFILL, FEEDER_STOCK, GEAR_SPOT, canCourt, catFertility, catHomeBlocker, catLife, catPregnancy, catScale,
+  FEEDER_REFILL, FEEDER_STOCK, GEAR_SPOT, CAT_CONCEIVE, canCourt, catFertility, catHomeBlocker, catLife, catPregnancy, catScale,
   conceiveCat, isKitten, makeCat, sexIcon, tickCatTech, type CatGear,
 } from './cats'
 import { NavGrid } from './nav'
@@ -484,6 +484,10 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   /** розмиття «як у Sims» над парочкою + сердечка */
   const blurs = new Map<string, { el: HTMLDivElement; a: PetEnt; b: PetEnt }>()
   const sparWarned = new Set<string>()
+  /** про відмову від нелюбої їжі кажемо раз за сесію на тваринку й страву */
+  const refusedSaid = new Set<string>()
+  /** клітки, де вже підказали, що сінниця порожня */
+  const hayWarned = new Set<number>()
   const noBabyWarned = new Set<string>()
 
   const hooks = {
@@ -501,6 +505,27 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       else if (found === 'hated') ui.toast(`🤢 ${p.name}: фу! ${FOODS[id].name} — ненависна їжа`)
       else if (hungry) ui.toast(`${FOODS[id].icon} ${p.name}: смакота! +5 🪙`)
       save()
+    },
+    refused(b: Brain, id: FoodId, fromHand: boolean) {
+      const p = b.p
+      const first = !p.discovered.hated
+      p.discovered.hated = true
+      p.stats.fun = clamp(p.stats.fun - 3)
+      if (fromHand) p.stats.trust = clamp(p.stats.trust - 1)
+      const key = `yuck:${p.id}:${id}`
+      if (first || !refusedSaid.has(key)) {
+        refusedSaid.add(key)
+        ui.toast(first
+          ? `🤢 ${p.name}: фу! ${FOODS[id].name} — нелюба їжа. Понюхала й відвернулась`
+          : `🤢 ${p.name} не їсть: ${FOODS[id].name.toLowerCase()} — нелюба їжа${fromHand ? '. Запропонуй щось інше' : ''}`)
+      }
+      save()
+    },
+    petEnough(b: Brain, stage: 'enough' | 'bite') {
+      const p = b.p
+      if (stage === 'enough') return ui.toast(`😒 ${p.name}: вже досить гладити — набридає`)
+      const bites = p.species === 'hamster' || p.species === 'chinchilla'
+      ui.toast(bites ? `😾 Кусь! ${p.name} набридло, що її весь час гладять. Дай їй спокій` : `😾 ${p.name} набридло — відійшла. Дай їй трохи спокою`)
     },
     takeFood(b: Brain, drop: FoodDrop) {
       const list = b.env.foods
@@ -600,6 +625,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       cages: () => [...cages.values()].map((ce) => ({ x: viewOf(ce).centerX, front: viewOf(ce).dims.halfD + 4 })),
       event: (e) => catEvent(e, ent),
       others: () => [...catEnts.values()].filter((o) => o !== ent).map((o) => o.brain),
+      litterLoad: (x, z) => room.cage.poops.filter((p) => p.y !== undefined && Math.hypot(p.x - x, p.z - z) < 1.2).length,
       // котик іде до кішечки, яка поруч на підлозі й не зайнята
       mate: () => {
         if (c.sex !== 'm') return undefined
@@ -656,8 +682,8 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
         if (!f) break
         if (!sound.catVoice('purr', v, 2)) sound.play('purr', 1, v)
         // не щоразу: іноді просто помуркотіли
-        const why = canCourt(ce.cat, f.cat) ? catHomeBlocker(s) : null
-        if (canCourt(ce.cat, f.cat) && !why && Math.random() < 0.6 * catFertility(s)) {
+        const why = canCourt(ce.cat, f.cat) ? catHomeBlocker(s, Date.now(), f.cat) : null
+        if (canCourt(ce.cat, f.cat) && !why && Math.random() < CAT_CONCEIVE * catFertility(s)) {
           conceiveCat(f.cat, ce.cat)
           ui.toast(`💕 ${n} і ${f.cat.name} помуркотіли одне до одного — скоро будуть кошенята!`)
           save()
@@ -690,6 +716,13 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
         save()
         break
       }
+      case 'petEnough':
+        if (e.stage === 'enough') ui.toast(`😒 ${n} б'є хвостом — вже досить гладити`)
+        else {
+          sound.catVoice('meow', v, 2)
+          ui.toast(`😾 Кусь! ${n} набридло, що весь час гладять. Дай котику спокій`)
+        }
+        break
       case 'scolded':
         sound.catVoice('meow', v, 2)
         ui.toast(`🙀 ${n}, не можна!`)
@@ -1083,15 +1116,24 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
         return ui.toast(s.feederStock >= FEEDER_STOCK ? '🥫 Автокормушка повна — миска наповнюватиметься сама' : `🥫 Поповнила запас автокормушки на ${FEEDER_REFILL}`)
       }
     }
-    const c = curCe.cage
-    if (curCe !== room) {
-      const sp = viewOf(curCe).spots
-      if (c.owned.includes('hayrack') && id === 'hay' && c.hay < 95 &&
-          Math.hypot(local.x - sp.hayrack.x, local.z - sp.hayrack.z) < 1.5) {
-        useFood(id)
-        c.hay = clamp(c.hay + 50)
-        return ui.toast('🌾 Сінницю поповнено')
-      }
+    // клік їжею просто по сінниці чи мисці (промінь влучив у предмет) — наповнити її
+    const hit = itemUnderCursor()
+    const hitId = hit && hit.ce !== room ? hit.obj.userData.item as PlaceId : null
+    if (hit && hitId === 'hayrack') {
+      const hc = hit.ce.cage
+      if (id !== 'hay') return ui.toast(ui.count('hay') > 0 ? '🌾 Сінницю наповнюють сіном: вибери 🌾 серед їжі' : '🌾 Сінницю наповнюють сіном — купи 🌾 у магазині (розділ «Продукти»)')
+      if (hc.hay >= 95) return ui.toast('🌾 Сінниця й так повна')
+      useFood(id)
+      hc.hay = clamp(hc.hay + 50)
+      hayWarned.delete(hc.id)
+      return ui.toast(hc.hay >= 95 ? '🌾 Сінниця повна' : '🌾 Сінницю поповнено — ще жменька, і буде повна')
+    }
+    if (hit && hitId === 'food' && id === 'pellets') {
+      const hc = hit.ce.cage
+      if ((hc.food ?? 0) >= 95) return ui.toast('🥣 Миска й так повна корму')
+      hc.food = 100
+      sound.play('crunch')
+      return ui.toast('🥣 Насипала корму в миску — тваринки їстимуть самі, коли зголодніють')
     }
     const at = foodSpot()
     if (!at) return
@@ -1466,7 +1508,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       if (pe.brain.speed > 2 && Math.random() < 0.01) say('run', 4)
       return
     }
-    if (kind === 'eat' || kind === 'eatHand' || kind === 'chew') say('eat', 2.6, () => sound.play('crunch', 0.55, vol))
+    if (kind === 'eat' || kind === 'eatHand' || kind === 'chew' || kind === 'bowl') say('eat', 2.6, () => sound.play('crunch', 0.55, vol))
     if (kind === 'hay') say('hay', 3, () => sound.play('crunch', 0.55, vol))
     if (kind === 'gnaw') say('gnaw', 3, () => sound.play('crunch', 0.3, vol))
     if (kind === 'drink') sound.play('slurp', 0.35, vol)
@@ -1769,6 +1811,10 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       for (const ce of cages.values()) {
         const crowd = crowdOf(ce)
         crowdDrift(s, petsOf(ce).map((pe) => pe.pet), crowd + (mixed(s, ce.cage) ? 0.5 : 0), 1)
+        if (ce.cage.owned.includes('hayrack') && ce.cage.hay <= 3 && !hayWarned.has(ce.cage.id) && petsOf(ce).length) {
+          hayWarned.add(ce.cage.id)
+          ui.toast(`🌾 Сінниця в клітці №${ce.cage.slot + 1} порожня. Вибери 🌾 сіно серед їжі й клацни ним по сінниці`)
+        }
         if (crowd > 0 && !ce.crowdWarned) {
           ce.crowdWarned = true
           ui.toast(`📦 У клітці №${ce.cage.slot + 1} тісно! Розшир її або розсели тваринок`)

@@ -122,6 +122,8 @@ export class Equipment {
   private water?: THREE.Mesh
   private waterFull = 1
   private hay?: THREE.Object3D
+  /** корм у мисці: гірка гранул, що меншає */
+  private kibble?: THREE.Object3D
   wheelRotor?: THREE.Object3D
   private key = ''
 
@@ -140,7 +142,7 @@ export class Equipment {
     this.zones = []
     this.drinker = new THREE.Group()
     this.water = undefined
-    this.hay = this.wheelRotor = undefined
+    this.hay = this.kibble = this.wheelRotor = undefined
     const has = (id: ItemId) => c.owned.includes(id)
     const P = (id: PlaceId): Placement => place[id] ?? { x: SPOTS[id as keyof Spots].x, z: SPOTS[id as keyof Spots].z, lvl: 0 }
     /** поставити предмет на його місце й повернути; userData.item — щоб рукою можна було взяти й переставити */
@@ -160,7 +162,17 @@ export class Equipment {
 
     if (builtins) {
       // через миску з кормом тваринки ступають: їжу насипають просто в неї
-      put('food', bowl(0xff922b))
+      const fb = bowl(0xff922b)
+      const kib = new THREE.Group()
+      const km = mat(0x9a6b3f, 0.8)
+      for (let i = 0; i < 14; i++) {
+        const a = i * 2.4, r = 0.12 + (i % 4) * 0.09
+        kib.add(at(new THREE.Mesh(new THREE.SphereGeometry(0.09, 6, 5), km), Math.cos(a) * r, 0.04 + (i % 3) * 0.05, Math.sin(a) * r))
+      }
+      kib.position.y = 0.06
+      this.kibble = kib
+      fb.add(kib)
+      put('food', fb)
 
       const waterMat = new THREE.MeshStandardMaterial({ color: 0x3bc9db, roughness: 0.15, transparent: true, opacity: 0.8 })
       if (has('bottle')) {
@@ -321,6 +333,11 @@ export class Equipment {
       this.water.position.y = this.waterFull > 1 ? 1.25 + h / 2 : 0.04 + h / 2
     }
     if (this.hay) this.hay.scale.setScalar(0.25 + 0.75 * (s.hay / 100))
+    if (this.kibble) {
+      const f = s.food ?? 0
+      this.kibble.visible = f > 1
+      this.kibble.scale.set(0.5 + 0.5 * f / 100, 0.3 + 0.7 * f / 100, 0.5 + 0.5 * f / 100)
+    }
   }
 }
 
