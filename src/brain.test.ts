@@ -1029,3 +1029,38 @@ describe('не застрягають біля предметів', () => {
     }))
   }
 })
+
+describe('заховатися в маленькій хатці', () => {
+  it('шиншила залазить у хатку й не стирчить; у хатці — лише одна; вилазить через дверцята', () => withRandom(7, () => {
+    const s = newGame('chinchilla', 'Ш', Math.random, undefined, 'f')
+    const cage = s.cages[0]
+    cage.size = 1
+    for (const id of ['hut'] as const) {
+      const at = autoPlace(new CageView(cage).area, cage, id)!
+      cage.place = { ...cage.place, [id]: at }
+      cage.owned.push(id)
+    }
+    s.pets.push(makePet(s, 'chinchilla', 'Б', Math.random, { sex: 'm', cage: cage.id }))
+    for (const p of s.pets) p.traits.bravery = 10
+    const view = new CageView(cage)
+    const brains = brainsFor(s, view, s.pets.map((p) => p.id))
+    const hut = view.spots.hut
+    let hidden = 0, both = 0, exits = 0
+    const was = brains.map(() => false)
+    for (let i = 0; i < 20 * 900; i++) {
+      tick(view, brains, 0.05)
+      const h = brains.map((b) => b.hidden)
+      if (h[0] || h[1]) hidden += 0.05
+      if (h[0] && h[1]) both++
+      brains.forEach((b, k) => {
+        if (h[k]) expect(Math.hypot(b.x - hut.x, b.z - hut.z)).toBeLessThan(0.05)
+        // вилізла — біля дверцят, а не крізь стінку
+        if (was[k] && !h[k] && !b.climbing) { exits++; expect(Math.hypot(b.x - hut.x, b.z - hut.z)).toBeGreaterThan(0.9) }
+      })
+      h.forEach((v, k) => { was[k] = v })
+    }
+    expect(hidden).toBeGreaterThan(60)
+    expect(both).toBe(0)
+    expect(exits).toBeGreaterThan(0)
+  }))
+})

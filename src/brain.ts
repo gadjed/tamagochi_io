@@ -216,6 +216,8 @@ interface Action {
   /** куди дивитися на місці (ґрати клітки) */
   fx?: number
   fz?: number
+  /** маленька хатка, у яку залазить і ховається: усередині її не видно */
+  den?: PlaceId
 }
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a)
@@ -371,6 +373,37 @@ export class Brain {
     return (this.spots as Record<string, Spot>)[id] ?? this.spots[baseOf(id) as keyof Spots]
   }
 
+  /** сховалась у маленькій хатці: модельки не видно */
+  get hidden() {
+    return !!this.act.den && this.act.phase === 'do' && !this.climb && this.act.kind !== 'held'
+  }
+
+  /** дверцята хатки: перед входом, у її осях +z */
+  private denDoor(id: PlaceId) {
+    const s = this.spot(id)
+    return turn(s, 0, 1.25)
+  }
+
+  /** вільна маленька хатка (у кожній — лише одна тваринка), найближча; на досяжному поверсі */
+  private freeDen(): PlaceId | undefined {
+    if (!this.uses('hut')) return undefined
+    const taken = new Set(this.env.mates().map((m) => m.act.den).filter(Boolean))
+    const list = this.copies('hut').filter((id) => !taken.has(id) && this.canReach(this.spot(id).lvl ?? 0))
+    if (!list.length) return undefined
+    return list.reduce((a, b) => {
+      const A = this.spot(a), B = this.spot(b)
+      return Math.hypot(A.x - this.x, A.z - this.z) <= Math.hypot(B.x - this.x, B.z - this.z) ? a : b
+    })
+  }
+
+  /** іти ховатися в хатку: до дверцят, а там — усередину */
+  private goDen(kind: Kind, den: PlaceId, o: Partial<Action> = {}) {
+    // уже сидить у цій хатці — лишається всередині
+    if (this.hidden && this.act.den === den) return this.start(kind, { tx: this.x, tz: this.z, lvl: this.lvl, den, ...o, phase: 'do' })
+    const door = this.denDoor(den)
+    return this.start(kind, { tx: door.x, tz: door.z, lvl: this.spot(den).lvl ?? 0, den, ...o })
+  }
+
   /** усі копії предмета в клітці: кілька гамаків, гризаків, лежанок */
   private copies(id: MultiItem): PlaceId[] {
     return this.c.owned.filter((o) => baseOf(o) === id)
@@ -451,6 +484,12 @@ export class Brain {
       this.z = out.z
     }
     const was = this.act
+    // вилазить із хатки — через дверцята
+    if (was.den && was.phase === 'do' && !this.climb && (o.den !== was.den || o.phase !== 'do')) {
+      const door = this.denDoor(was.den)
+      this.x = door.x
+      this.z = door.z
+    }
     // з гамака злітає плавно (лерп у update); з ґрат — одразу на підлогу, як і було
     if (!(was.lift !== undefined && this.y > 0)) this.y = 0
     this.passTo = null
@@ -655,6 +694,11 @@ export class Brain {
     }
     // малюк тримається мами
     if (this.mom() && growth(this.p) < 0.6) opts.push(['follow', 70 * (1 - growth(this.p))])
+    // заховатися в хатку: боязкі — частіше; тісно, чужі поруч чи хворіє — теж
+    if (this.uses('hut')) {
+      const shy = (100 - tr.bravery) * 0.22 + this.env.crowd() * 15 + (sick ? 25 : 0) + (this.fear > 20 ? 20 : 0)
+      opts.push(['hide', shy])
+    }
     // мама наглядає: немовля відбилося — іде по нього
     if (this.strayBaby()) opts.push(['fetch', 90])
 
@@ -733,7 +777,10 @@ export class Brain {
       // лежанка на дивані чи хатка на подушці — якщо туди дістане
       const beds = this.beds().filter((id) => this.canReach(this.spot(id).lvl ?? 0))
       if (beds.length && Math.random() < 0.7) {
-        const b = this.spot(beds[Math.floor(Math.random() * beds.length)])
+        const id = beds[Math.floor(Math.random() * beds.length)]
+        const den = baseOf(id) === 'hut' ? this.freeDen() : undefined
+        if (den) return this.goDen('sleep', den)
+        const b = this.spot(id)
         return this.start('sleep', { tx: b.x, tz: b.z, lvl: b.lvl ?? 0 })
       }
       const hides = pois.filter((p) => p.hide)
@@ -840,6 +887,11 @@ export class Brain {
         if (beds.length && Math.random() < (beds.some((b) => baseOf(b) === 'hammock') ? 0.95 : 0.8)) {
           const bed = beds[Math.floor(Math.random() * beds.length)]
           const b = this.spot(bed)
+          // у хатці спить усередині; зайнята — шукає іншу
+          if (baseOf(bed) === 'hut') {
+            const den = this.freeDen()
+            if (den) return this.goDen('sleep', den)
+          }
           return this.start('sleep', {
             tx: b.x + rand(-0.15, 0.15), tz: b.z + rand(-0.1, 0.1), lvl: b.lvl ?? 0,
             ...(baseOf(bed) === 'hammock' ? { lift: HAMMOCK_REST_Y } : {}),
@@ -898,6 +950,11 @@ export class Brain {
       }
       case 'approach': return this.start('approach', { tx: rand(-2, 2), tz: front, dur: rand(2, 4) })
       case 'follow': return this.start('follow', { dur: rand(4, 8) })
+      case 'hide': {
+        const den = this.freeDen()
+        if (!den) return this.begin('idle')
+        return this.goDen('hide', den, { dur: rand(10, 25) })
+      }
       case 'fetch': {
         const b = this.strayBaby()
         if (!b) return this.begin('idle')
@@ -942,6 +999,9 @@ export class Brain {
     }
     // на меблях у квартирі тікати нікуди, крім краю поверхні
     const onTop = this.place.roam && this.lvl > 0
+    // маленька хатка — найкраща схованка: залазить усередину, і її не видно
+    const den = onTop ? undefined : this.freeDen()
+    if (den) return this.goDen('flee', den)
     // у гамак — найрідніше місце, щоб перечекати переляк: застрибує в тканину
     if (!onTop && this.uses('hammock')) { const h = this.nearHammock(); return this.start('flee', { tx: h.x, tz: h.z, lvl: 0, lift: HAMMOCK_REST_Y }) }
     if (!onTop && this.uses('house') && !this.place.roam) {
@@ -1705,6 +1765,20 @@ export class Brain {
     // таймаут — на випадок, якщо ціль недосяжна
     if ((final && d <= arrive) || a.t > (pl.roam ? 40 : 16)) {
       if (a.kind === 'wander') return this.decide()
+      if (a.den && d <= arrive + 0.6) {
+        // залазить у хатку: зайнята — шукає іншу чи лишається біля
+        if (this.env.mates().some((m) => m.act.den === a.den && m.hidden)) return this.decide()
+        const c = this.spot(a.den)
+        this.x = c.x
+        this.z = c.z
+        // мордочкою до дверцят
+        const door = this.denDoor(a.den)
+        this.heading = Math.atan2(door.x - c.x, door.z - c.z)
+        if (a.kind === 'flee') return this.start('hide', { phase: 'do', dur: rand(5, 9), den: a.den })
+        a.phase = 'do'
+        a.t = 0
+        return
+      }
       if (a.kind === 'flee') {
         // переховалась у гамаку — лишається в тканині
         const hm = this.nearHammock()

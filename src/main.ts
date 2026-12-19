@@ -525,6 +525,8 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   const fetchSaid = new Set<number>()
   /** хто вже відсував предмети — кажемо раз */
   const nudgeSaid = new Set<number>()
+  /** кому вже казали, що сховалась у хатці */
+  const hidSaid = new Set<number>()
   /** клітки, де вже підказали, що сінниця порожня */
   const hayWarned = new Set<number>()
   const noBabyWarned = new Set<string>()
@@ -862,7 +864,8 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
 
   function updateCursor() {
     ray.setFromCamera(ndc, world.view)
-    const boxes = [...pets.values()].map((pe) => pe.model.hitbox)
+    // у хатці сховалась — рукою не дістати
+    const boxes = [...pets.values()].filter((pe) => !pe.brain.hidden).map((pe) => pe.model.hitbox)
     const petHit = ray.intersectObjects(boxes, false)[0]
     const catHit = ray.intersectObjects([...catEnts.values()].map((c) => c.model.hitbox), false)[0]
     overCat = !!catHit && (!petHit || catHit.distance < petHit.distance)
@@ -1842,6 +1845,12 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       pe.tub.visible = b.act.kind === 'bath'
       pe.tub.position.set(b.x, b.base, b.z)
       pe.model.root.position.set(b.x, b.base + b.y, b.z)
+      // залізла в маленьку хатку — не видно (не стирчить крізь дах)
+      pe.model.root.visible = !b.hidden
+      if (b.hidden && !hidSaid.has(pe.pet.id)) {
+        hidSaid.add(pe.pet.id)
+        ui.toast(`🛖 ${pe.pet.name} ${pe.pet.sex === 'f' ? 'сховалась' : 'сховався'} у хатці${b.act.kind === 'sleep' ? ' й спить' : ''}. Вилізе сама — коли захоче`)
+      }
       pe.model.root.rotation.set(-b.pitch, b.heading, 0)
       pe.model.setGrowth(growth(pe.pet))
       const inWheel = b.act.kind === 'wheel' && b.act.phase === 'do'
