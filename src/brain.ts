@@ -218,6 +218,9 @@ const rand = (a: number, b: number) => a + Math.random() * (b - a)
 
 /** стрибок на меблі чи з них: тривалість, с, і висота дуги над вищою точкою */
 const JUMP_TIME = 0.5
+
+/** наскільки близько треба підійти, щоб дія почалась */
+const arriveOf = (kind: string) => ['ball', 'eatHand', 'chase', 'meet', 'follow'].includes(kind) ? 0.05 : kind === 'eat' ? 0.75 : 0.2
 const JUMP_ARC = 1.0
 
 /** радіус тваринки для сітки руху: з відступом від стінок і меблів */
@@ -594,7 +597,8 @@ export class Brain {
     if (isNewborn(this.p) && this.decideNewborn()) return
     const opts: [Kind, number][] = [
       ['idle', 40],
-      ['wander', (30 + tr.curiosity * 0.7) * active],
+      // шиншилі в багатоповерховій клітці — стрибати поверхами вдвічі цікавіше
+      ['wander', (30 + tr.curiosity * 0.7) * active * (this.place.levels.length > 1 && !this.place.roam && SPECIES[this.p.species].perch === 'jump' ? 2 : 1)],
       ['groom', 15],
     ]
     const food = this.nearestFood()
@@ -787,8 +791,12 @@ export class Brain {
       case 'idle': return this.start('idle', { phase: 'do', dur: rand(1.5, 4.5) })
       case 'groom': return this.start('groom', { phase: 'do', dur: rand(2, 4) })
       case 'wander': {
-        // лазуни частенько вибираються нагору
-        const lvl = top && SPECIES[this.p.species].climber && Math.random() < 0.45 ? 1 + Math.floor(Math.random() * top) : 0
+        // лазуни частенько вибираються нагору; шиншила — стрибунка: найчастіше скаче з поверху на поверх
+        const jumper = SPECIES[this.p.species].perch === 'jump'
+        const up = top && SPECIES[this.p.species].climber && Math.random() < (jumper ? 0.75 : 0.45)
+        let lvl = up ? 1 + Math.floor(Math.random() * top) : 0
+        // стрибунка вже нагорі — частіше перескакує на інший поверх, ніж блукає тим самим
+        if (jumper && top && lvl === this.lvl && Math.random() < 0.6) lvl = this.lvl === top ? Math.floor(Math.random() * top) : top
         const pt = randomPoint(this.place, lvl)
         return this.start('wander', { tx: pt.x, tz: pt.z, lvl })
       }
@@ -1661,13 +1669,19 @@ export class Brain {
       }
       if (this.passTo) { gx = this.passTo.x; gz = this.passTo.z; final = false }
     }
+    // річ у клітці (особливо на тісній полиці) перекриває пряму дорогу — йдемо в обхід через вільну точку
+    const inProp0 = a.kind === 'wheel' || a.kind === 'tunnel'
+    if (!pl.roam && !inProp0) {
+      const w = this.detour(gx, gz, final ? arriveOf(a.kind) : 0.25)
+      if (w) { gx = w.x; gz = w.z; final = false }
+    }
     // сусідка стоїть на шляху — обходимо збоку, а не проштовхуємось крізь неї
     const side = this.sideStep(gx, gz)
     gx = side.x
     gz = side.z
     const dx = gx - this.x, dz = gz - this.z
     const d = Math.hypot(dx, dz)
-    const arrive = ['ball', 'eatHand', 'chase', 'meet', 'follow'].includes(a.kind) ? 0.05 : a.kind === 'eat' ? 0.75 : 0.2
+    const arrive = arriveOf(a.kind)
     // таймаут — на випадок, якщо ціль недосяжна
     if ((final && d <= arrive) || a.t > (pl.roam ? 40 : 16)) {
       if (a.kind === 'wander') return this.decide()
@@ -1712,6 +1726,56 @@ export class Brain {
       if (this.lvl === 0) this.collideBoxes(step, dx / d, dz / d)
     }
     this.clampIn()
+  }
+
+  /** перша річ на цьому поверсі, що стоїть на прямій до (gx, gz); обхідна точка біля неї — або null.
+   * Ціль біля самої речі (миска, гризак) — не перешкода: до неї й ідемо */
+  private detour(gx: number, gz: number, arrive: number): { x: number; z: number } | null {
+    const obs = this.place.eq.obstacles.filter((o) => (o.lvl ?? 0) === this.lvl)
+    if (!obs.length) return null
+    const dx = gx - this.x, dz = gz - this.z
+    const len = Math.hypot(dx, dz)
+    if (len < 0.3) return null
+    const ux = dx / len, uz = dz / len
+    const pad = 0.35
+    let block: (typeof obs)[number] | null = null, bestT = Infinity
+    for (const o of obs) {
+      const min = o.r + pad
+      // ціль — біля цієї речі (підходимо до неї саме), або ми вже впритул: тоді штовхання розбереться
+      if (Math.hypot(gx - o.x, gz - o.z) < min + arrive + 0.1) continue
+      const t = (o.x - this.x) * ux + (o.z - this.z) * uz
+      if (t <= 0 || t >= len) continue
+      const px = this.x + ux * t - o.x, pz = this.z + uz * t - o.z
+      if (Math.hypot(px, pz) < min - 0.05 && t < bestT) { bestT = t; block = o }
+    }
+    if (!block) return null
+    const r = this.rect
+    const free = (x: number, z: number) =>
+      x >= r.minX && x <= r.maxX && z >= r.minZ && z <= r.maxZ &&
+      obs.every((o) => Math.hypot(x - o.x, z - o.z) >= o.r + pad - 0.02)
+    // до обхідної точки — прямо, не крізь річ
+    const clear = (x: number, z: number) => {
+      const sx = x - this.x, sz = z - this.z
+      const sl = Math.hypot(sx, sz) || 1
+      return obs.every((o) => {
+        const t = THREE.MathUtils.clamp(((o.x - this.x) * sx + (o.z - this.z) * sz) / (sl * sl), 0, 1)
+        return Math.hypot(this.x + sx * t - o.x, this.z + sz * t - o.z) >= o.r + pad - 0.08
+      })
+    }
+    let best: { x: number; z: number } | null = null, cost = Infinity
+    for (const ring of [0.45, 0.9, 1.5]) {
+      for (let k = 0; k < 16; k++) {
+        const ang = (k / 16) * Math.PI * 2
+        const x = block.x + Math.cos(ang) * (block.r + pad + ring), z = block.z + Math.sin(ang) * (block.r + pad + ring)
+        if (!free(x, z) || !clear(x, z)) continue
+        const c = Math.hypot(x - this.x, z - this.z) + Math.hypot(gx - x, gz - z)
+        if (c < cost) { cost = c; best = { x, z } }
+      }
+      if (best) break
+    }
+    // уже біля обхідної точки — далі прямо (наступна перешкода знайде свою)
+    if (best && Math.hypot(best.x - this.x, best.z - this.z) < 0.2) return null
+    return best
   }
 
   /** вільне місце всередині хатинки («house») — не на тваринці, що вже там; null — якщо не знайшлось */

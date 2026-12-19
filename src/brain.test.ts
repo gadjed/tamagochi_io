@@ -960,3 +960,30 @@ describe('етап «малюк»', () => {
     expect(brains[1].suckling).toBe(false)
   }))
 })
+
+describe('шиншила-стрибунка', () => {
+  it('у великій заставленій клітці обходить речі на полиці й стрибає на верхній поверх', () => withRandom(5, () => {
+    const s = newGame('chinchilla', 'Ш', Math.random, undefined, 'f')
+    const cage = s.cages[0]
+    cage.size = 2
+    cage.tiers = 2
+    for (const id of ['house', 'sand', 'hayrack', 'hammock', 'chew', 'bed', 'hut', 'tunnel', 'wheel'] as const) {
+      const at = autoPlace(new CageView(cage).area, cage, id)
+      if (at) { cage.place = { ...cage.place, [id]: at }; cage.owned.push(id) }
+    }
+    const view = new CageView(cage)
+    // гризак на полиці стоїть між полицею і стрибком нагору
+    expect(view.eq.obstacles.some((o) => o.lvl === 1)).toBe(true)
+    const brains = brainsFor(s, view, s.pets.map((p) => p.id))
+    const b = brains[0]
+    let top = 0, jumps = 0, was = false
+    for (let i = 0; i < 20 * 600; i++) {
+      tick(view, brains, 0.05)
+      if (b.lvl === 2) top += 0.05
+      if (b.climbing && !was) jumps++
+      was = b.climbing
+    }
+    expect(jumps).toBeGreaterThan(20)
+    expect(top).toBeGreaterThan(15)
+  }))
+})
