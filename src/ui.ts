@@ -11,7 +11,7 @@ import {
   crowding, EMOTIONS, growth, isAdult, mood, pregnancyProgress, TRICKS, trustLabel, type Emotion,
 } from './sim'
 import { bioBlocker, getRel, homeBlocker, relKey, relLabel } from './social'
-import { catSpace, FIX_PRICE, fixBlocker, homeBlock, leftText, PILL_PRICE, pillLeft, takePill } from './breeding'
+import { catSpace, FIX_PRICE, UNFIX_PRICE, fixBlocker, homeBlock, leftText, PILL_PRICE, pillLeft, takePill } from './breeding'
 import { cageBlocker, cageById, canPay, pay, petById, type Pet, type Save, type Sex, type TrickId } from './state'
 import { sound } from './sound'
 import { CAT_GEAR, CAT_MAX, CAT_PRICE, isKitten, type CatGear, type CatSex } from './cats'
@@ -353,6 +353,8 @@ export class UI {
       if (d.buyPill !== undefined) this.buyPill()
       if (d.fixPet) this.fix('pet', Number(d.fixPet))
       if (d.fixCat) this.fix('cat', Number(d.fixCat))
+      if (d.unfixPet) this.unfix('pet', Number(d.unfixPet))
+      if (d.unfixCat) this.unfix('cat', Number(d.unfixCat))
       if (d.muteSet !== undefined) {
         sound.toggle()
         const mb = document.querySelector<HTMLElement>('[data-mute]')
@@ -645,6 +647,17 @@ export class UI {
     this.render()
   }
 
+  /** скасувати стерилізацію у ветеринара: малюки знову можливі */
+  private unfix(kind: 'pet' | 'cat', id: number) {
+    const a = kind === 'pet' ? petById(this.s, id) : this.s.cats.find((c) => c.id === id)
+    if (!a?.fixed || !canPay(this.s, UNFIX_PRICE[kind])) return
+    pay(this.s, UNFIX_PRICE[kind])
+    a.fixed = false
+    this.toast(`🩺 ${a.name}: стерилізацію скасовано — малюки знову можливі`)
+    this.h.change()
+    this.render()
+  }
+
   private buyFood(id: FoodId) {
     if (!canPay(this.s, FOODS[id].price)) return
     pay(this.s, FOODS[id].price)
@@ -874,11 +887,14 @@ export class UI {
     const s = this.s
     const left = pillLeft(s)
     const home = homeBlock(s)
-    const pets = s.pets.filter((p) => !p.fixed && (f === null || f === p.species))
-    const cats = f === null || f === 'cat' ? s.cats.filter((c) => !c.fixed) : []
-    const row = (kind: 'pet' | 'cat', id: number, icon: string, name: string, preg: boolean) => `
+    const pets = s.pets.filter((p) => f === null || f === p.species)
+    const cats = f === null || f === 'cat' ? s.cats : []
+    const row = (kind: 'pet' | 'cat', id: number, icon: string, name: string, preg: boolean, fixed?: boolean) => fixed ? `
       <div class="row-item"><span class="ic">${icon}</span>
-        <div><b>Стерилізувати: ${esc(name)}</b><small>${preg ? '<span class="warn">Вагітна — спершу пологи</span>' : 'Назавжди: малюків не буде, а сварок — менше'}</small></div>
+        <div><b>Скасувати стерилізацію: ${esc(name)}</b><small>Малюки знову можливі</small></div>
+        <button data-unfix-${kind}="${id}" ${!canPay(s, UNFIX_PRICE[kind]) ? 'disabled' : ''}>🪙 ${UNFIX_PRICE[kind]}</button></div>` : `
+      <div class="row-item"><span class="ic">${icon}</span>
+        <div><b>Стерилізувати: ${esc(name)}</b><small>${preg ? '<span class="warn">Вагітна — спершу пологи</span>' : 'Малюків не буде, а сварок — менше. Скасувати можна, але дорожче'}</small></div>
         <button data-fix-${kind}="${id}" ${preg || !canPay(s, FIX_PRICE[kind]) ? 'disabled' : ''}>🪙 ${FIX_PRICE[kind]}</button></div>`
     return `<h3>🩺 Ветеринар і аптека</h3>
       <p class="muted">Забагато малюків? Їх можна не заводити: дати таблетки всім, стерилізувати окремих або вимкнути малюків у ⚙️ Налаштуваннях.${home ? ` Зараз: <b>${home}</b>.` : ''}</p>
@@ -888,8 +904,8 @@ export class UI {
             ? `Діють ще <b>${leftText(left)}</b>. Ще курс — +2 доби`
             : 'Дві доби малюків не буде — ні в тваринок, ні в котиків. Вагітність, що вже почалась, не перериває'}</small></div>
           <button data-buy-pill ${!canPay(s, PILL_PRICE) ? 'disabled' : ''}>🪙 ${PILL_PRICE}</button></div>
-        ${pets.map((p) => row('pet', p.id, SPECIES[p.species].icon, `${p.name} ${sexIcon(p.sex)}`, !!fixBlocker(p))).join('')}
-        ${cats.map((c) => row('cat', c.id, '🐈', `${c.name} ${c.sex === 'f' ? '♀' : '♂'}`, !!fixBlocker(c))).join('')}
+        ${pets.map((p) => row('pet', p.id, SPECIES[p.species].icon, `${p.name} ${sexIcon(p.sex)}`, !!p.pregnancy, p.fixed)).join('')}
+        ${cats.map((c) => row('cat', c.id, '🐈', `${c.name} ${c.sex === 'f' ? '♀' : '♂'}`, !!c.pregnancy, c.fixed)).join('')}
       </div>`
   }
 
@@ -963,9 +979,10 @@ export class UI {
       <p>Окрас: ${swatches(p.look)} <b>${describeLook(p.look)}</b></p>
       ${s.settings?.free ? this.creativeBody(p) : TRAITS.map(([id, name]) => `
         <div class="bar wide"><span>${name}</span><div><em style="width:${p.traits[id]}%"></em></div><b>${p.traits[id]}</b></div>`).join('')}
-      <p>Малюки: ${p.fixed ? '<b>✂️ стерилізовано</b> — малюків не буде'
+      <p>Малюки: ${p.fixed ? `<b>✂️ стерилізовано</b> — малюків не буде
+          <button data-unfix-pet="${p.id}" ${!canPay(s, UNFIX_PRICE.pet) ? 'disabled' : ''}>🩺 Скасувати · 🪙 ${UNFIX_PRICE.pet}</button>`
         : `${s.settings?.noBreed ? '<b>🚫 вимкнено в налаштуваннях</b>' : pillLeft(s) ? `<b>💊 таблетки ще ${leftText(pillLeft(s))}</b>` : 'можливі'}
-          <button data-fix-pet="${p.id}" ${fixBlocker(p) || !canPay(s, FIX_PRICE.pet) ? 'disabled' : ''} title="${fixBlocker(p) ?? 'Назавжди: малюків не буде, а сварок — менше'}">🩺 Стерилізувати · 🪙 ${FIX_PRICE.pet}</button>`}</p>
+          <button data-fix-pet="${p.id}" ${fixBlocker(p) || !canPay(s, FIX_PRICE.pet) ? 'disabled' : ''} title="${fixBlocker(p) ?? 'Малюків не буде, а сварок — менше. Скасувати можна, але дорожче'}">🩺 Стерилізувати · 🪙 ${FIX_PRICE.pet}</button>`}</p>
       <p>Улюблена їжа: <b>${food(p.discovered.fav, p.fav)}</b></p>
       <p>Ненависна їжа: <b>${food(p.discovered.hated, p.hated)}</b></p>
       ${others.length ? `<h3>Стосунки</h3><div class="rels">${rels}</div>` : ''}

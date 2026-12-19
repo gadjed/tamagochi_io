@@ -23,6 +23,8 @@ export const fedLitter = (n: number, satiety: number) => (satiety < 45 ? Math.ma
 // ---- стерилізація
 
 export const FIX_PRICE = { pet: 60, cat: 120 } as const
+/** скасувати стерилізацію — дорожче, ніж зробити */
+export const UNFIX_PRICE = { pet: 90, cat: 180 } as const
 
 /** чому зараз не можна стерилізувати, або null */
 export function fixBlocker(a: Pick<Pet, 'pregnancy'> & { fixed?: boolean } | Cat): string | null {
