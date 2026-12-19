@@ -69,6 +69,9 @@ export function makeCat(id: number, rnd: () => number = Math.random, sex: CatSex
 }
 
 export const isKitten = (c: Cat) => (c.age ?? CAT_ADULT) < CAT_ADULT
+/** етап «малюк»: кошеня п'є мамине молоко, слабеньке й тримається мами */
+export const CAT_NEWBORN = 0.35
+export const isNewbornCat = (c: Cat) => (c.age ?? CAT_ADULT) < CAT_ADULT * CAT_NEWBORN
 /** розмір: кошеня — трохи більше половини дорослого, росте поступово */
 export const catScale = (c: Cat) => 0.55 + 0.45 * Math.min(1, (c.age ?? CAT_ADULT) / CAT_ADULT)
 

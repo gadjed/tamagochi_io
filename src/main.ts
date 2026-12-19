@@ -520,6 +520,9 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   const sparWarned = new Set<string>()
   /** про відмову від нелюбої їжі кажемо раз за сесію на тваринку й страву */
   const refusedSaid = new Set<string>()
+  /** про молоко й нагляд мами кажемо раз на маму за сесію */
+  const milkSaid = new Set<number>()
+  const fetchSaid = new Set<number>()
   /** клітки, де вже підказали, що сінниця порожня */
   const hayWarned = new Set<number>()
   const noBabyWarned = new Set<string>()
@@ -539,6 +542,16 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       else if (found === 'hated') ui.toast(`🤢 ${p.name}: фу! ${FOODS[id].name} — ненависна їжа`)
       else if (hungry) ui.toast(`${FOODS[id].icon} ${p.name}: смакота! +5 🪙`)
       save()
+    },
+    milk(baby: Brain, mom: Brain) {
+      if (milkSaid.has(mom.p.id)) return
+      milkSaid.add(mom.p.id)
+      ui.toast(`🍼 ${baby.p.name} п'є мамине молоко — ${mom.p.name} лягла й годує малюків. Корм їм поки не потрібен`)
+    },
+    fetched(mom: Brain, baby: Brain) {
+      if (fetchSaid.has(mom.p.id)) return
+      fetchSaid.add(mom.p.id)
+      ui.toast(`👀 ${mom.p.name} наглядає: ${baby.p.name} відбився — мама прибігла й кличе до себе`)
     },
     refused(b: Brain, id: FoodId, fromHand: boolean) {
       const p = b.p
@@ -750,6 +763,16 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
         addPoopMesh(apt, p)
         if (!e.inLitter) once('poop-floor', `💩 ${n} зробив справи просто на підлогу! Купи лоток 🚽 у магазині — і буде чистота`)
         save()
+        break
+      }
+      case 'milk': {
+        const m = catEnts.get(e.mom)
+        once('milk:' + e.mom, `🍼 ${n} п'є мамине молоко${m ? ` — ${m.cat.name} лягла й годує кошенят` : ''}. Корм кошенятам поки не потрібен`)
+        break
+      }
+      case 'fetched': {
+        const k = catEnts.get(e.kitten)
+        once('fetched:' + ce.cat.id, `👀 ${n} наглядає: ${k ? k.cat.name : 'кошеня'} відбилося — мама прибігла й кличе до себе`)
         break
       }
       case 'petEnough':

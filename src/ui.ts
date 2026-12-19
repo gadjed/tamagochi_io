@@ -8,13 +8,13 @@ import type { Tool } from './scene/hand'
 import { ACHIEVEMENTS, activeUrgent, type AchievementProgress, DAILY, type GoalEvent } from './goals'
 import { describeLook, rollLook, type Look } from './look'
 import {
-  crowding, EMOTIONS, growth, isAdult, mood, pregnancyProgress, TRICKS, trustLabel, type Emotion,
+  crowding, EMOTIONS, growth, isAdult, isNewborn, mood, pregnancyProgress, TRICKS, trustLabel, type Emotion,
 } from './sim'
 import { bioBlocker, getRel, homeBlocker, relKey, relLabel } from './social'
 import { catSpace, FIX_PRICE, UNFIX_PRICE, fixBlocker, homeBlock, leftText, PILL_PRICE, pillLeft, takePill } from './breeding'
 import { cageBlocker, cageById, canPay, pay, petById, type Pet, type Save, type Sex, type TrickId } from './state'
 import { sound } from './sound'
-import { CAT_ADULT, CAT_GEAR, CAT_MAX, CAT_PRICE, catPregnancy, catScale, isKitten, traitsOf, type CatGear, type CatSex } from './cats'
+import { CAT_ADULT, CAT_GEAR, CAT_MAX, CAT_PRICE, catPregnancy, catScale, isKitten, isNewbornCat, traitsOf, type CatGear, type CatSex } from './cats'
 import { Preview } from './scene/preview'
 import { copyLimit, countOf, freeCopy } from './layout'
 import { cardText, familyOf, offers, rehomeBlocker, type Family } from './rehome'
@@ -553,7 +553,9 @@ export class UI {
     }
     $('#age-line').textContent = isAdult(p)
       ? `${p.sex === 'f' ? 'Доросла' : 'Дорослий'}${p.pregnancy ? ' · чекає малюків' : ''}`
-      : `Малюк · підріс на ${Math.round(growth(p) * 100)}%`
+      : isNewborn(p)
+        ? `🍼 Малюк · п'є мамине молоко · підріс на ${Math.round(growth(p) * 100)}%`
+        : `Підліток · їсть корм · підріс на ${Math.round(growth(p) * 100)}%`
     $('#coins').textContent = this.s.settings?.free ? '🪙 ∞' : `🪙 ${Math.floor(this.s.coins)}`
     $('#emotion').textContent = `${EMOTIONS[emotion].icon} ${EMOTIONS[emotion].label}`
     $('#trust-label').textContent = `${trustLabel(st.trust)} · настрій ${Math.round(mood(p, c))}%`
@@ -971,7 +973,9 @@ export class UI {
     const T = traitsOf(c)
     const bar = (icon: string, name: string, v: number) =>
       `<div class="bar wide"><span>${icon} ${name}</span><div><em style="width:${Math.round(v)}%"></em></div><b>${Math.round(v)}</b></div>`
-    const age = isKitten(c) ? `кошеня, підросло на ${Math.round(((c.age ?? CAT_ADULT) / CAT_ADULT) * 100)}%` : 'дорослий вік'
+    const age = isKitten(c)
+      ? `${isNewbornCat(c) ? '🍼 малюк — п\'є мамине молоко, від мами ні на крок' : 'кошеня — уже їсть корм'}, підросло на ${Math.round(((c.age ?? CAT_ADULT) / CAT_ADULT) * 100)}%`
+      : 'дорослий вік'
     return `
       <div class="preview-slot"></div>
       <h2>🐈 ${esc(c.name)} ${sexIcon(c.sex)}</h2>

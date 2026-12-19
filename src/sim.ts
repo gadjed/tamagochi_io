@@ -1,5 +1,6 @@
 import { ADULT_AGE, CAPACITY, cageDims, FOODS, interests, PREGNANCY, SPECIES, type FoodId } from './config'
 import type { Cage, Pet, Save, TrickId } from './state'
+import { isNewbornCat } from './cats'
 
 export const clamp = (v: number, lo = 0, hi = 100) => Math.min(hi, Math.max(lo, v))
 
@@ -9,6 +10,10 @@ export const SICK_BELOW = 40
 export const isAdult = (p: Pet) => p.age >= ADULT_AGE
 /** 0 — новонароджений, 1 — дорослий */
 export const growth = (p: Pet) => Math.min(1, p.age / ADULT_AGE)
+
+/** етап «малюк»: до цієї частки росту п'є мамине молоко, слабенький і тримається мами */
+export const NEWBORN = 0.35
+export const isNewborn = (p: Pet) => growth(p) < NEWBORN
 
 /** скільки місця займає тваринка */
 export function room(p: Pet) {
@@ -42,14 +47,15 @@ export function tickNeeds(p: Pet, c: Cage, dt: number, asleep: boolean, crowd = 
   const st = p.stats
   const slow = asleep ? 0.5 : 1
   const preg = p.pregnancy ? 1.5 : 1
-  const young = isAdult(p) ? 1 : 1.25
+  // малюк голоднішає швидше — і частіше п'є молоко; спить більше
+  const young = isAdult(p) ? 1 : isNewborn(p) ? 1.5 : 1.25
   // фідбек «корм закінчується дуже швидко»: від ситої до голодної — 50 хв гри, а не 25
   st.satiety = clamp(st.satiety - (100 / 3000) * dt * slow * preg * young)
   st.hydration = clamp(st.hydration - (100 / 1200) * dt * slow * (p.pregnancy ? 1.3 : 1))
   // у тісноті нудно і нервово
   st.fun = clamp(st.fun - (100 / 1320) * dt * slow * (1 + crowd * 1.5))
   const sleepRate = c.owned.includes('house') ? 100 / 110 : 100 / 180
-  st.energy = clamp(st.energy + (asleep ? sleepRate : -100 / 1800) * dt)
+  st.energy = clamp(st.energy + (asleep ? sleepRate : -100 / 1800 * (isNewborn(p) ? 2 : 1)) * dt)
   st.bowel = clamp(st.bowel + (100 / 240) * dt * slow)
   st.fur = clamp(st.fur - (100 / 2700) * dt * (1 + c.dirt / 100))
   c.dirt = clamp(c.dirt + 0.01 * dt * (isAdult(p) ? 1 : 0.5) * (1 + crowd))
@@ -158,8 +164,15 @@ export function applyOffline(s: Save, elapsedSec: number, rnd: () => number = Ma
         p.stats.health = Math.max(p.stats.health, f.health)
         p.stats.energy = Math.max(p.stats.energy, 25)
         if (p.pregnancy) p.pregnancy.t = Math.min(p.pregnancy.t, f.pregCap)
-        // поки нас нема — їдять самі: корм із миски, а травоїдні — сіно із сінниці
-        if (p.stats.satiety < 60 && (c.food ?? 0) > 0) {
+        // поки нас нема — їдять самі: немовля при мамі — молоко, решта — корм із миски, травоїдні — сіно
+        const mom = isNewborn(p) && p.parents ? s.pets.find((m) => m.id === p.parents![0] && m.cage === c.id) : undefined
+        if (mom) {
+          if (p.stats.satiety < 70) {
+            p.stats.satiety = clamp(p.stats.satiety + 4 * dt)
+            p.stats.hydration = clamp(p.stats.hydration + 3 * dt)
+            mom.stats.satiety = clamp(mom.stats.satiety - 0.4 * dt)
+          }
+        } else if (p.stats.satiety < 60 && (c.food ?? 0) > 0) {
           const k = Math.min(c.food ?? 0, 3 * dt)
           c.food = (c.food ?? 0) - k
           p.stats.satiety = clamp(p.stats.satiety + k * 3)
@@ -191,6 +204,14 @@ export function applyOffline(s: Save, elapsedSec: number, rnd: () => number = Ma
   for (const cat of s.cats ?? []) {
     cat.stats.satiety = clamp(cat.stats.satiety - k * 0.05)
     cat.stats.hydration = clamp(cat.stats.hydration - k * 0.06)
+    // немовля при мамі — на молоці
+    const mom = isNewbornCat(cat) ? s.cats.find((m) => m.id === cat.mom) : undefined
+    if (mom) {
+      cat.stats.satiety = 90
+      cat.stats.hydration = 90
+      mom.stats.satiety = clamp(mom.stats.satiety - 8)
+      continue
+    }
     const eatK = Math.min(s.catBowls.bowl, 100 - cat.stats.satiety)
     s.catBowls.bowl -= eatK
     cat.stats.satiety += eatK
@@ -203,7 +224,7 @@ export function applyOffline(s: Save, elapsedSec: number, rnd: () => number = Ma
 export type Emotion =
   | 'sick' | 'scared' | 'sleeping' | 'thirsty' | 'hungry' | 'tired'
   | 'bored' | 'cramped' | 'stranger' | 'homesick' | 'loved' | 'happy' | 'curious' | 'calm'
-  | 'yuck' | 'annoyed'
+  | 'yuck' | 'annoyed' | 'milk'
 
 export interface EmotionCtx {
   fear: number
@@ -232,7 +253,7 @@ export function emotionOf(p: Pet, c: Cage, ctx: EmotionCtx): Emotion {
   if (ctx.yuck) return 'yuck'
   if (ctx.annoyed) return 'annoyed'
   if (st.hydration < 25) return 'thirsty'
-  if (st.satiety < 25) return 'hungry'
+  if (st.satiety < 25) return isNewborn(p) ? 'milk' : 'hungry'
   if (st.energy < 20) return 'tired'
   if (ctx.petted) return 'loved'
   if (ctx.roamT !== undefined) return homesick(p, ctx.roamT) ? 'homesick' : 'curious'
@@ -246,6 +267,7 @@ export function emotionOf(p: Pet, c: Cage, ctx: EmotionCtx): Emotion {
 export const EMOTIONS: Record<Emotion, { icon: string; label: string }> = {
   sick: { icon: '🤒', label: 'Хворіє' },
   yuck: { icon: '🤢', label: 'Фу, нелюба їжа!' },
+  milk: { icon: '🍼', label: 'Хоче маминого молочка' },
   annoyed: { icon: '😾', label: 'Набридло — дай спокій' },
   scared: { icon: '😱', label: 'Боїться' },
   sleeping: { icon: '😴', label: 'Спить' },

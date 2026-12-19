@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { baseOf, HAMMOCK_REST_Y, interests, SPECIES, turn, type FoodId, type ItemId, type MultiItem, type PlaceId, type Spot, type Spots, type Species } from './config'
 import type { Tool } from './scene/hand'
 import type { Obstacle } from './scene/items'
-import { clamp, emotionOf, growth, homesick, isAdult, isSick, MAX_POOPS } from './sim'
+import { clamp, emotionOf, growth, homesick, isAdult, isNewborn, isSick, MAX_POOPS } from './sim'
 import { suitors, type Meeting } from './social'
 import type { Cage, Pet, TrickId } from './state'
 import { NavGrid } from './nav'
@@ -166,6 +166,10 @@ export interface BrainHooks {
   meet(a: Brain, b: Brain): Meeting
   /** зустріч скінчилася */
   parted(a: Brain, b: Brain, kind: Meeting): void
+  /** малюк уперше п'є мамине молоко */
+  milk?(baby: Brain, mom: Brain): void
+  /** мама привела малюка, що відбився */
+  fetched?(mom: Brain, baby: Brain): void
   /** відмовилась від нелюбої їжі (fromHand — з руки) */
   refused?(b: Brain, id: FoodId, fromHand: boolean): void
   /** гладили задовго: 'enough' — уже досить, 'bite' — набридло, відходить (і може куснути) */
@@ -176,6 +180,8 @@ export interface BrainHooks {
 
 type Kind =
   | 'idle' | 'wander' | 'groom' | 'eat' | 'eatHand' | 'drink' | 'hay' | 'bowl' | 'sleep' | 'yuck'
+  /** малюк п'є мамине молоко; мама лежить на боці й годує; мама йде по малюка, що відбіг */
+  | 'nurse' | 'nursing' | 'fetch'
   | 'poop' | 'wheel' | 'tunnel' | 'chew' | 'gnaw' | 'ball' | 'beg' | 'approach'
   /** хом'як дереться по ґратах; зірвався — лежить на спинці; перевертається назад */
   | 'scale' | 'flop' | 'rollover'
@@ -255,6 +261,14 @@ export class Brain {
   roamT = 0
   /** коли знову можна підказати, що гризе клітку */
   private gnawSaid = 0
+  /** уже казали, що малюк п'є молоко */
+  private milkSaid = false
+
+  /** малюк при мамі: їсть лише молоко, корму й з руки не бере */
+  get suckling(): boolean {
+    return isNewborn(this.p) && !!this.mom()
+  }
+
   /** скільки поспіль гладять (с) — терпіння не безмежне */
   petT = 0
   /** ще стільки секунд дратується й не дається гладити */
@@ -391,6 +405,9 @@ export class Brain {
     if (a.phase === 'go') return 'walk'
     if (a.kind === 'hay' || a.kind === 'bowl') return 'eat'
     if (a.kind === 'yuck') return 'idle'
+    if (a.kind === 'nurse') return 'eatHand'
+    if (a.kind === 'nursing') return 'lieSide'
+    if (a.kind === 'fetch') return 'idle'
     if (a.kind === 'trick') return a.show!
     if (a.kind === 'fall') return 'held'
     if (a.kind === 'hide' || a.kind === 'approach' || a.kind === 'await' || a.kind === 'follow' || a.kind === 'meet') return 'idle'
@@ -496,8 +513,68 @@ export class Brain {
     return this.env.mates().some((m) => m.act.kind === kind)
   }
 
-  private mom() {
+  private mom(): Brain | undefined {
     return this.p.parents ? this.env.mates().find((m) => m.p.id === this.p.parents![0]) : undefined
+  }
+
+  /** мої малюки-немовлята в цій клітці */
+  private newborns() {
+    return this.env.mates().filter((m) => m.p.parents?.[0] === this.p.id && isNewborn(m.p))
+  }
+
+  /** мама може зараз погодувати: не бігає в колесі, не на драбинці, не тікає */
+  canNurse() {
+    const k = this.act.kind
+    return !this.climb && this.y === 0 && this.fear < 40 &&
+      (['idle', 'wander', 'groom', 'follow', 'nursing', 'sleep', 'fetch'].includes(k) || LAZY.has(k))
+  }
+
+  /** немовля, що відбилося від мами (далі ніж на 3 чи на іншому поверсі) */
+  private strayBaby() {
+    return this.newborns().find((b) => b.lvl !== this.lvl || Math.hypot(b.x - this.x, b.z - this.z) > 3.2)
+  }
+
+  /** малюк прийшов смоктати — мама лягає на бік */
+  nurseStart() {
+    if (this.act.kind === 'nursing' || this.asleep) return
+    this.start('nursing', { phase: 'do', dur: 14 })
+  }
+
+  /** етап «малюк»: п'є молоко, багато спить, тупцяє біля мами. Без мами (сирітка) — як підліток */
+  private decideNewborn(): boolean {
+    const mom = this.mom()
+    if (!mom) return false
+    const st = this.p.stats
+    const opts: [string, number][] = [['idle', 18], ['groom', 5], ['follow', 55]]
+    if (st.satiety < 80 || st.hydration < 60) opts.push(['nurse', (105 - Math.min(st.satiety, st.hydration)) * 4])
+    if (st.energy < 85) opts.push(['sleep', (90 - st.energy) * 4])
+    if (st.fun < 75) opts.push(['toddle', 12])
+    let r = Math.random() * opts.reduce((n, o) => n + o[1], 0)
+    let kind = 'idle'
+    for (const [k, w] of opts) if ((r -= w) <= 0) { kind = k; break }
+    const L = this.place.levels[mom.lvl] ?? this.rect
+    const near = (spread: number) => ({
+      x: THREE.MathUtils.clamp(mom.x + rand(-spread, spread), L.minX, L.maxX),
+      z: THREE.MathUtils.clamp(mom.z + rand(-spread, spread), L.minZ, L.maxZ),
+    })
+    switch (kind) {
+      case 'nurse': this.start('nurse', { dur: 12 }); break
+      case 'sleep': {
+        // спить, притулившись до мами
+        const pt = this.meetPoint(mom, 0.05)
+        this.start('sleep', { tx: pt.x, tz: pt.z, lvl: mom.lvl })
+        break
+      }
+      case 'toddle': {
+        // тупцяє зовсім поруч — далеко не відходить
+        const pt = near(1.6)
+        this.start('wander', { tx: pt.x, tz: pt.z, lvl: mom.lvl })
+        break
+      }
+      case 'follow': this.start('follow', { dur: rand(4, 8) }); break
+      default: this.begin(kind as Kind)
+    }
+    return true
   }
 
   /** сусід, до якого можна підійти познайомитися */
@@ -514,6 +591,7 @@ export class Brain {
     const active = sick ? 0.1 : 1
     const vig = st.energy / 100
     if (this.place.roam) return this.decideRoam()
+    if (isNewborn(this.p) && this.decideNewborn()) return
     const opts: [Kind, number][] = [
       ['idle', 40],
       ['wander', (30 + tr.curiosity * 0.7) * active],
@@ -553,6 +631,8 @@ export class Brain {
     }
     // малюк тримається мами
     if (this.mom() && growth(this.p) < 0.6) opts.push(['follow', 70 * (1 - growth(this.p))])
+    // мама наглядає: немовля відбилося — іде по нього
+    if (this.strayBaby()) opts.push(['fetch', 90])
 
     // свинки обожнюють гамак: часто просто лежать під ним
     if (st.energy >= 10 && this.uses('hammock') && Math.random() < 0.22) return this.lounge()
@@ -790,6 +870,11 @@ export class Brain {
       }
       case 'approach': return this.start('approach', { tx: rand(-2, 2), tz: front, dur: rand(2, 4) })
       case 'follow': return this.start('follow', { dur: rand(4, 8) })
+      case 'fetch': {
+        const b = this.strayBaby()
+        if (!b) return this.begin('idle')
+        return this.start('fetch', { tx: b.x, tz: b.z, lvl: b.lvl, dur: 15 })
+      }
       case 'meet': {
         const all = this.sociable()
         // охочіше йде до «свого» хлопчика чи дівчинки
@@ -968,7 +1053,7 @@ export class Brain {
       }
     } else if (!busy) {
       const petting = h.tool === 'hand' && h.pressed && h.overPet && this.fear < 40
-      const offering = h.tool === 'food' && h.pressed && h.food && h.inside && handDist < 3.6 &&
+      const offering = h.tool === 'food' && h.pressed && h.food && h.inside && handDist < 3.6 && !this.suckling &&
         (st.trust >= 40 || (st.trust >= 20 && st.satiety < 25)) && st.satiety < 97 && this.fear < 40
       const hunting = h.tool === 'feather' && h.inside && h.speed > 0.8 && handDist < 6 &&
         !isSick(p) && st.energy > 15 && this.fear < 40 && k !== 'sleep'
@@ -981,14 +1066,15 @@ export class Brain {
         this.start('eatHand', { dur: 2 })
       } else if (hunting && k !== 'chase' && k !== 'wheel') {
         this.start('chase', { dur: 1.5 })
-      } else if ((k === 'idle' || k === 'wander' || k === 'beg' || k === 'follow') && st.satiety < 85 && this.nearestFood()) {
+      } else if ((k === 'idle' || k === 'wander' || k === 'beg' || k === 'follow') && st.satiety < 85 && this.nearestFood() && !this.suckling) {
         this.begin('eat', this.nearestFood())
       }
     }
 
     a = this.act
     const baby = 0.55 + 0.45 * growth(p)
-    let pace = SPECIES[p.species].speed * (isSick(p) ? 0.5 : 1) * baby * (p.pregnancy ? 0.8 : 1)
+    // немовля ледь тупцяє
+    let pace = SPECIES[p.species].speed * (isSick(p) ? 0.5 : 1) * baby * (p.pregnancy ? 0.8 : 1) * (isNewborn(p) ? 0.65 : 1)
     const R = this.rect
 
     // застрибує в гамак: піднімається, коли наближається до цілі, і плавно злітає, лишаючи дію.
@@ -1172,6 +1258,54 @@ export class Brain {
       case 'yuck':
         if (a.t > a.dur) this.decide()
         break
+      case 'nurse': {
+        // малюк іде до мами й п'є молоко, поки мама лежить (чи спить)
+        const mom = this.mom()
+        if (!mom || a.t > 25) { this.decide(); break }
+        const pt = this.meetPoint(mom, -0.1)
+        a.tx = pt.x
+        a.tz = pt.z
+        a.lvl = mom.lvl
+        if (Math.hypot(pt.x - this.x, pt.z - this.z) > 0.5 || this.lvl !== mom.lvl) { a.phase = 'go'; break }
+        a.phase = 'do'
+        this.face(mom.x, mom.z, dt)
+        if (mom.canNurse()) mom.nurseStart()
+        if (mom.act.kind === 'nursing' || mom.asleep) {
+          st.satiety = clamp(st.satiety + 7 * dt)
+          st.hydration = clamp(st.hydration + 6 * dt)
+          st.fun = clamp(st.fun + 1 * dt)
+          // мама годує — сама голоднішає
+          mom.p.stats.satiety = clamp(mom.p.stats.satiety - 0.8 * dt)
+          mom.p.stats.hydration = clamp(mom.p.stats.hydration - 0.5 * dt)
+          if (!this.milkSaid) { this.milkSaid = true; this.hooks.milk?.(this, mom) }
+        }
+        if (st.satiety >= 97 && st.hydration >= 80) {
+          // наївся — засинає просто біля мами
+          this.start('sleep', { phase: 'do', tx: this.x, tz: this.z, lvl: this.lvl })
+        }
+        break
+      }
+      case 'nursing': {
+        // годує, поки хтось смокче; ніхто — встає
+        const sucking = this.newborns().some((b) => b.act.kind === 'nurse' && b.act.phase === 'do')
+        if (a.t > a.dur || (a.t > 2 && !sucking)) this.decide()
+        else if (sucking) a.dur = Math.max(a.dur, a.t + 1)
+        break
+      }
+      case 'fetch': {
+        // мама біжить до малюка, що відбіг, і кличе за собою
+        const b = this.strayBaby() ?? this.newborns()[0]
+        if (!b || a.t > a.dur) { this.decide(); break }
+        a.tx = b.x
+        a.tz = b.z
+        a.lvl = b.lvl
+        if (Math.hypot(b.x - this.x, b.z - this.z) < 1.3 && this.lvl === b.lvl) {
+          b.start('follow', { dur: rand(6, 10) })
+          this.hooks.fetched?.(this, b)
+          this.decide()
+        } else a.phase = 'go'
+        break
+      }
       case 'sleep':
         if (a.phase === 'do' && st.energy >= 98) this.decide()
         break

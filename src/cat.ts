@@ -4,11 +4,13 @@ import { inRect, pushOut, randomPoint, type Brain, type Place, type Rect } from 
 import { NavGrid } from './nav'
 import { Apartment, CAT_BOWL, CAT_WATER, edgeOf, type Perch } from './scene/apartment'
 import { DECOR, DISHES, type DecorKind } from './decor'
-import { CAT_POOP_SEC, CAT_TOYS, GEAR_SPOT, catScale, isKitten, toyLove, traitsOf } from './cats'
+import { CAT_POOP_SEC, CAT_TOYS, GEAR_SPOT, catScale, isKitten, isNewbornCat, toyLove, traitsOf } from './cats'
 import { clamp } from './sim'
 import type { Cat } from './state'
 
 export type CatKind = 'idle' | 'walk' | 'sit' | 'groom' | 'sleep' | 'eat' | 'drink' | 'watch' | 'play' | 'petted' | 'beg' | 'feather'
+  /** кошеня п'є молоко; мама лежить на боці й годує; мама йде по кошеня, що відбилося */
+  | 'nurse' | 'nursing' | 'fetch'
   /** витівки: чухається, вилизує зад (з цензурою), витягується, вигинає спину, перекидається, лежить на боці; лиже іншого котика */
   | 'itch' | 'rearLick' | 'stretch' | 'arch' | 'roll' | 'lieSide' | 'lick'
   | 'perch' | 'down' | 'scratch' | 'knock' | 'flee' | 'held' | 'swipe' | 'toy' | 'court' | 'poop' | 'zoom' | 'fight'
@@ -36,6 +38,9 @@ export type CatEvent =
   | { kind: 'held' }
   | { kind: 'dropped'; name?: string }
   | { kind: 'wriggled' }
+  /** кошеня вперше п'є молоко / мама привела кошеня, що відбилося */
+  | { kind: 'milk'; mom: number }
+  | { kind: 'fetched'; kitten: number }
   /** гладили задовго: 'enough' — б'є хвостом, 'bite' — кусь і тікає */
   | { kind: 'petEnough'; stage: 'enough' | 'bite' }
 
@@ -244,6 +249,7 @@ export class CatBrain {
   private toyHits = 0
   private toyBored = false
   private courtCd = 120
+  private milkSaid = false
   /** скільки поспіль гладять (с): котик терпить недовго, далі — кусь */
   private petT = 0
   /** ще стільки секунд сердиться й не дається гладити */
@@ -399,8 +405,59 @@ export class CatBrain {
     return list.sort((a, b) => Math.hypot(a.x - this.x, a.z - this.z) - Math.hypot(b.x - this.x, b.z - this.z))[0]
   }
 
+  get newborn() {
+    return isNewbornCat(this.cat)
+  }
+
+  /** мої кошенята-немовлята */
+  private newborns() {
+    return (this.env.others?.() ?? []).filter((b) => b.cat.mom === this.cat.id && b.newborn)
+  }
+
+  /** кошеня, що відбилося від мами далі ніж на 5 */
+  private strayKitten() {
+    return this.newborns().find((b) => !b.perch && Math.hypot(b.x - this.x, b.z - this.z) > 5)
+  }
+
+  /** мама може погодувати: на підлозі, не тікає, не на руках */
+  canNurse() {
+    return !this.perch && !this.jump && ['idle', 'walk', 'sit', 'groom', 'sleep', 'nursing', 'lieSide', 'fetch', 'watch'].includes(this.kind)
+  }
+
+  nurseStart() {
+    if (this.kind === 'nursing' || (this.kind === 'sleep' && this.phase === 'do')) return
+    this.start('nursing', { dur: 14 })
+  }
+
+  /** етап «малюк»: молоко, сон біля мами, тупцяння поруч. Без мами — як звичайне кошеня */
+  private decideNewborn(): boolean {
+    const mom = this.momBrain()
+    if (!mom || mom.perch) return false
+    const st = this.cat.stats
+    const opts: [string, number][] = [['sit', 15], ['groom', 5], ['near', 40]]
+    if (st.satiety < 80 || st.hydration < 60) opts.push(['nurse', (105 - Math.min(st.satiety, st.hydration)) * 4])
+    if (st.energy < 85) opts.push(['sleep', (90 - st.energy) * 4])
+    let r = Math.random() * opts.reduce((n, o) => n + o[1], 0)
+    let kind = 'sit'
+    for (const [k, w] of opts) if ((r -= w) <= 0) { kind = k; break }
+    const around = (d: number) => {
+      for (let i = 0; i < 8; i++) {
+        const a = Math.random() * Math.PI * 2
+        const p = { x: mom.x + Math.cos(a) * d, z: mom.z + Math.sin(a) * d }
+        if (this.nav.free(p.x, p.z)) return p
+      }
+      return { x: mom.x, z: mom.z }
+    }
+    if (kind === 'nurse') return (this.start('nurse', { tx: mom.x, tz: mom.z, dur: 25, phase: 'go' }), true)
+    if (kind === 'sleep') { const p = around(1.1); return (this.start('sleep', { tx: p.x, tz: p.z, dur: rand(20, 40), phase: 'go' }), true) }
+    if (kind === 'near') { const p = around(rand(1, 2.2)); return (this.start('walk', { tx: p.x, tz: p.z }), true) }
+    this.start(kind as CatKind, { dur: rand(3, 6) })
+    return true
+  }
+
   decide() {
     if (this.perch) return this.decideUp()
+    if (this.newborn && this.decideNewborn()) return
     const st = this.cat.stats
     // характер: 0.5…1.5 — наскільки риса підсилює звичку
     const T = traitsOf(this.cat)
@@ -440,11 +497,24 @@ export class CatBrain {
     if (this.cageCd <= 0 && this.env.cages().length) opts.push(['watch', 20 * k(T.curiosity)])
     const buddy = this.playCd <= 0 ? this.playmate() : undefined
     if (buddy && st.energy > 25) opts.push(['play', 70 * k(T.playfulness)])
+    // мама з немовлятами: нікуди не стрибає, не бʼється, не шкодить — наглядає й годує
+    const babies = this.newborns()
+    if (babies.length) {
+      const calm = new Set<CatKind>(['perch', 'zoom', 'fight', 'court', 'scratch', 'knock', 'watch', 'play', 'toy'])
+      for (let i = opts.length - 1; i >= 0; i--) if (calm.has(opts[i][0])) opts.splice(i, 1)
+      if (this.strayKitten()) opts.push(['fetch', 120])
+      opts.push(['sit', 25])
+    }
     let r = Math.random() * opts.reduce((n, o) => n + o[1], 0)
     let kind: CatKind = 'idle'
     for (const [k, w] of opts) if ((r -= w) <= 0) { kind = k; break }
 
     switch (kind) {
+      case 'fetch': {
+        const b = this.strayKitten()
+        if (!b) return this.start('sit', { dur: rand(3, 6) })
+        return this.start('fetch', { tx: b.x, tz: b.z, dur: 20, phase: 'go' })
+      }
       case 'idle': return this.start('idle', { dur: rand(2, 5) })
       case 'sit': return this.start('sit', { dur: rand(4, 9) })
       case 'groom':
@@ -742,7 +812,7 @@ export class CatBrain {
         if (!this.petWarned) { this.petWarned = true; this.env.event?.({ kind: 'petEnough', stage: 'enough' }) }
       } else if (h.speed > 0.3) st.fun = clamp(st.fun + 5 * dt)
     } else if (this.kind === 'petted') this.decide()
-    else if (h.tool === 'feather' && h.inRoom && !h.overCat &&
+    else if (h.tool === 'feather' && h.inRoom && !h.overCat && !this.newborn &&
         h.speed > 0.8 && st.energy > 20 &&
         Math.hypot(h.x - this.x, h.z - this.z) < 14 && this.kind !== 'feather' && this.kind !== 'sleep' && this.kind !== 'flee') {
       // ганяється лише за пір'їнкою — на пусту руку не реагує
@@ -1030,6 +1100,48 @@ export class CatBrain {
       case 'sleep':
         if (this.phase === 'do' && (this.t > this.dur || st.energy >= 99)) this.decide()
         break
+      case 'nurse': {
+        // кошеня п'є молоко: підходить до маминого боку, мама лягає
+        const mom = this.momBrain()
+        if (!mom || mom.perch || this.t > this.dur) { this.decide(); break }
+        const a = Math.atan2(this.z - mom.z, this.x - mom.x)
+        this.tx = mom.x + Math.cos(a) * 1.0
+        this.tz = mom.z + Math.sin(a) * 1.0
+        if (Math.hypot(this.tx - this.x, this.tz - this.z) > 0.5) { this.phase = 'go'; break }
+        this.phase = 'do'
+        this.face(mom.x, mom.z, dt)
+        if (mom.canNurse()) mom.nurseStart()
+        if (mom.kind === 'nursing' || (mom.kind === 'sleep' && mom.phase === 'do')) {
+          st.satiety = clamp(st.satiety + 7 * dt)
+          st.hydration = clamp(st.hydration + 6 * dt)
+          st.fun = clamp(st.fun + 1 * dt)
+          mom.cat.stats.satiety = clamp(mom.cat.stats.satiety - 0.8 * dt)
+          mom.cat.stats.hydration = clamp(mom.cat.stats.hydration - 0.5 * dt)
+          if (!this.milkSaid) { this.milkSaid = true; this.env.event?.({ kind: 'milk', mom: mom.cat.id }) }
+        }
+        // наїлося — засинає біля мами
+        if (st.satiety >= 97 && st.hydration >= 80) this.start('sleep', { dur: rand(20, 40) })
+        break
+      }
+      case 'nursing': {
+        const sucking = this.newborns().some((b) => b.kind === 'nurse' && b.phase === 'do')
+        if (this.t > this.dur || (this.t > 2 && !sucking)) this.decide()
+        else if (sucking) this.dur = Math.max(this.dur, this.t + 1)
+        break
+      }
+      case 'fetch': {
+        const b = this.strayKitten() ?? this.newborns()[0]
+        if (!b || this.t > this.dur) { this.decide(); break }
+        this.tx = b.x
+        this.tz = b.z
+        if (Math.hypot(b.x - this.x, b.z - this.z) < 1.6) {
+          // покликала — кошеня йде слідом до мами
+          b.start('walk', { tx: this.x, tz: this.z })
+          this.env.event?.({ kind: 'fetched', kitten: b.cat.id })
+          this.decide()
+        } else this.phase = 'go'
+        break
+      }
       case 'walk':
         break
       case 'petted':
@@ -1265,7 +1377,7 @@ export class CatBrain {
       }
       this.stuckAt = { x: this.x, z: this.z, t: 0 }
     }
-    const pace = this.kind === 'zoom' ? 8.5 : this.kind === 'feather' ? 7 : this.kind === 'flee' ? 6.5 : this.kind === 'play' ? 3.2 : 3.6
+    const pace = this.newborn ? 1.6 : this.kind === 'zoom' ? 8.5 : this.kind === 'feather' ? 7 : this.kind === 'flee' ? 6.5 : this.kind === 'play' ? 3.2 : this.kind === 'fetch' ? 4.6 : 3.6
     const step = Math.min(d, pace * dt)
     this.face(wp.x, wp.z, dt)
     this.x += (dx / d) * step
@@ -1359,6 +1471,9 @@ export class CatBrain {
     if (this.kind === 'knock' || (this.kind === 'swipe' && !this.swiped && this.t > 0.4) || (this.kind === 'toy' && this.toyTick > 0.5)) return 'paw'
     if (this.kind === 'toy') return this.toyBored ? 'sit' : 'play'
     if (this.kind === 'court') return 'sit'
+    if (this.kind === 'nurse') return 'eat'
+    if (this.kind === 'nursing') return 'lieSide'
+    if (this.kind === 'fetch') return 'sit'
     if (this.kind === 'fight') return this.swatT > 0 ? 'paw' : 'sit'
     if (this.kind === 'poop') return 'poop'
     if (this.kind === 'scratch' && this.spot === -1) return 'scratch'

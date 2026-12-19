@@ -902,3 +902,61 @@ describe('кілька гамаків (фідбек)', () => {
     expect([...used].sort()).toEqual(['hammock', 'hammock~2'])
   }))
 })
+
+describe('етап «малюк»', () => {
+  function family(species: Species = 'guinea') {
+    const s = newGame(species, 'Мама', Math.random, undefined, 'f')
+    const cage = s.cages[0]
+    cage.size = 2
+    cage.food = 100
+    const mom = s.pets[0]
+    const baby = makePet(s, species, 'Крихта', Math.random, { cage: cage.id })
+    baby.age = 30
+    baby.parents = [mom.id, mom.id]
+    s.pets.push(baby)
+    const place = new CageView(cage)
+    const brains = brainsFor(s, place, [mom.id, baby.id])
+    return { s, cage, mom, baby, place, brains }
+  }
+
+  it("немовля п'є мамине молоко, а не корм із миски; мама при цьому лягає годувати", () => withRandom(41, () => {
+    const { cage, baby, place, brains } = family()
+    const [momB, babyB] = brains
+    baby.stats.satiety = 20
+    const kinds = new Map<string, number>()
+    let fed = false
+    for (let i = 0; i < 20 * 120; i++) {
+      tickCage(cage, 0.05)
+      for (const b of brains) { tickNeeds(b.p, cage, 0.05, b.asleep, 0); b.update(0.05, idleHand) }
+      kinds.set(babyB.act.kind, (kinds.get(babyB.act.kind) ?? 0) + 0.05)
+      if (babyB.act.kind === 'nurse' && momB.act.kind === 'nursing') fed = true
+    }
+    expect(fed).toBe(true)
+    expect(baby.stats.satiety).toBeGreaterThan(50)
+    expect(kinds.get('bowl') ?? 0).toBe(0)
+    expect(kinds.get('eat') ?? 0).toBe(0)
+    void place
+  }))
+
+  it('мама наглядає: малюк, що відбився, — мама йде по нього', () => withRandom(42, () => {
+    const { cage, baby, brains } = family()
+    const [momB, babyB] = brains
+    const r = new CageView(cage).levels[0]
+    momB.x = r.minX + 0.5; momB.z = r.minZ + 0.5
+    babyB.x = r.maxX - 0.5; babyB.z = r.maxZ - 0.5
+    baby.stats.satiety = 95
+    let fetched = false
+    for (let i = 0; i < 20 * 90 && !fetched; i++) {
+      for (const b of brains) { b.p.stats.satiety = Math.max(b.p.stats.satiety, 90); b.update(0.05, idleHand) }
+      if (momB.act.kind === 'fetch') fetched = true
+    }
+    expect(fetched).toBe(true)
+  }))
+
+  it('немовля повільніше й підростає в підлітка, що їсть корм сам', () => withRandom(43, () => {
+    const { baby, brains } = family()
+    expect(brains[1].suckling).toBe(true)
+    baby.age = 10_000
+    expect(brains[1].suckling).toBe(false)
+  }))
+})

@@ -386,3 +386,31 @@ describe('характер котика', () => {
     expect(toyT(95)).toBeGreaterThan(toyT(10))
   }))
 })
+
+describe('кошеня-немовля', () => {
+  it("п'є мамине молоко, а не з миски; мама не стрибає по меблях", () => withRandom(44, () => {
+    const s = newGame('hamster', 'Х', Math.random, undefined, 'f')
+    const mom = makeCat(s.nextId++, Math.random, 'f')
+    const kit = makeCat(s.nextId++, Math.random, 'm', { age: 60, mom: mom.id, stats: { satiety: 20, hydration: 40, energy: 90, fun: 80 } })
+    s.cats.push(mom, kit)
+    const apt = new Apartment()
+    apt.setCages([{ x: 0, halfW: 6, halfD: 3.6 }])
+    const brains: CatBrain[] = []
+    const events: CatEvent[] = []
+    for (const c of s.cats) brains.push(new CatBrain(c, { place: apt, bowls: s.catBowls, roamers: () => [], cages: () => [], others: () => brains.filter((b) => b.cat !== c), event: (e) => events.push(e) }))
+    brains[1].x = brains[0].x + 3; brains[1].z = brains[0].z
+    const kinds = new Map<string, number>()
+    let momPerch = 0
+    for (let i = 0; i < 20 * 180; i++) {
+      s.catBowls.bowl = 100; s.catBowls.water = 100
+      for (const b of brains) b.update(0.05, noHand)
+      apt.tick(0.05)
+      kinds.set(brains[1].kind, (kinds.get(brains[1].kind) ?? 0) + 0.05)
+      if (brains[0].kind === 'perch') momPerch += 0.05
+    }
+    expect(events.some((e) => e.kind === 'milk')).toBe(true)
+    expect(kit.stats.satiety).toBeGreaterThan(50)
+    expect(kinds.get('eat') ?? 0).toBe(0)
+    expect(momPerch).toBe(0)
+  }))
+})
