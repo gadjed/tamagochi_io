@@ -20,7 +20,7 @@ import { copyLimit, countOf, freeCopy } from './layout'
 import { cardText, familyOf, offers, rehomeBlocker, type Family } from './rehome'
 
 const TOOLS: { id: Tool; icon: string; name: string; hint: string }[] = [
-  { id: 'hand', icon: '✋', name: 'Рука', hint: 'Затисни і повільно водь по тваринці чи котику, щоб погладити. Клік — вибрати тваринку, а по котику — відкрити його «Характер». Затисни на предметі (миска, м\'ячик, будиночок, тарілка чи чашка в квартирі…) — переставиш, R — повернути' },
+  { id: 'hand', icon: '✋', name: 'Рука', hint: 'Затисни і повільно водь по тваринці чи котику, щоб погладити. Клік — вибрати тваринку. «Характер» котика — у панелі вгорі праворуч, у групі 🐱. Затисни на предметі (миска, м\'ячик, будиночок, тарілка чи чашка в квартирі…) — переставиш, R — повернути' },
   { id: 'food', icon: '🥕', name: 'Їжа', hint: 'Клік — покласти їжу. Корм 🟤 кліком по мисці — насипати повну миску (тваринки їдять самі), сіно 🌾 по сінниці — наповнити її. Затримай біля тваринки — погодувати з руки (треба довіра)' },
   { id: 'scoop', icon: '🧹', name: 'Совок', hint: 'Клік по какульці чи залишках їжі — у совок (вміщає 10). Повний совок висип у смітник 🗑️ у кутку вітальні, подвійний клік деінде — висипле на підлогу. Затисни і водь — почистити підстилку. Клік по котику — ругати, водь поруч — прогнати' },
   { id: 'water', icon: '💧', name: 'Глечик', hint: 'Затисни над поїлкою, щоб налити води' },
@@ -304,6 +304,7 @@ export class UI {
       if (b.dataset.modal) this.open(b.dataset.modal as Modal)
       if (b.dataset.trick) this.h.trick(b.dataset.trick as TrickId)
       if (b.dataset.pet) this.h.select(Number(b.dataset.pet))
+      if (b.dataset.catTab) this.openCat(Number(b.dataset.catTab))
       if (b.dataset.mute !== undefined) b.textContent = sound.toggle() ? '🔇 Без звуку' : '🔊 Звук'
       b.blur()
     })
@@ -449,7 +450,8 @@ export class UI {
   /** вкладки тваринок; перемальовуються лише коли щось змінилось */
   renderPets(force = false) {
     const s = this.s
-    const key = s.selected + '|' + s.pets.map((p) => `${p.id}${p.name}${isAdult(p)}${!!p.pregnancy}${p.cage}${!!p.roam}`).join()
+    const key = s.selected + '|' + s.pets.map((p) => `${p.id}${p.name}${isAdult(p)}${!!p.pregnancy}${p.cage}${!!p.roam}`).join() +
+      '|' + (s.cats ?? []).map((c) => `${c.id}${c.name}${isKitten(c)}${!!c.pregnancy}`).join()
     if (!force && key === this.petsKey) return
     this.petsKey = key
     const byCage = s.cages.map((c) => s.pets.filter((p) => p.cage === c.id))
@@ -458,7 +460,12 @@ export class UI {
           <button data-pet="${p.id}" class="${p.id === s.selected ? 'on' : ''}" title="${esc(p.name)}">
             ${petIcon(p)}<span>${esc(p.name)}</span><em class="sex-${p.sex}">${sexIcon(p.sex)}</em>${p.pregnancy ? '🤰' : ''}${p.roam ? '🐾' : ''}
           </button>`).join('')}</div>`
-      : '').join('')
+      : '').join('') + (s.cats?.length
+      ? `<div class="tab-group cats"><small title="Котики — тицьни, щоб відкрити характер">🐱</small>${s.cats.map((c) => `
+          <button data-cat-tab="${c.id}" title="${esc(c.name)} — характер">
+            ${isKitten(c) ? '🐈' : '🐱'}<span>${esc(c.name)}</span><em class="sex-${c.sex}">${sexIcon(c.sex)}</em>${c.pregnancy ? '🤰' : ''}
+          </button>`).join('')}</div>`
+      : '')
     const p = this.pet
     $('#pet-title').textContent = `${SPECIES[p.species].icon} ${p.name} ${sexIcon(p.sex)}`
     this.setTool(this.tool)
@@ -840,7 +847,7 @@ export class UI {
     this.mountPreview()
   }
 
-  /** «Характер» котика: клік рукою по котику */
+  /** «Характер» котика: кнопка котика в панелі вгорі (група 🐱) */
   openCat(id: number) {
     if (!this.s.cats.some((c) => c.id === id)) return
     this.catId = id

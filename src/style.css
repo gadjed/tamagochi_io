@@ -118,6 +118,9 @@ button.danger { margin-top: 16px; background: #ffe3e3; color: #c92a2a; }
 #pet-tabs { display: grid; gap: 4px; margin-bottom: 8px; max-height: 150px; overflow: auto; }
 .tab-group { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .tab-group > small { font-size: 10px; opacity: .55; width: 22px; }
+.tab-group.cats { border-top: 1px dashed #0002; padding-top: 4px; margin-top: 2px; }
+.tab-group.cats > small { font-size: 13px; opacity: .8; }
+.tab-group.cats button { background: #fdecd8; }
 .tab-group button { padding: 3px 7px; font-size: 12px; border-radius: 99px; background: #f8f1e7; display: flex; gap: 3px; align-items: center; }
 .tab-group button span { max-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-group button em { font-style: normal; font-weight: 700; }
