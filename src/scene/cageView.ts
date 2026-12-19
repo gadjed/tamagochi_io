@@ -56,6 +56,9 @@ export class CageView implements Place {
       this.baseSpots = spots(this.dims)
       this.layout()
       this.build()
+      // каркас клітки нерухомий: локальні матриці рахуємо раз, а не щокадру (світові — однаково за батьком)
+      this.shell.traverse((o) => { o.updateMatrix(); o.matrixAutoUpdate = false })
+      this.shell.matrixAutoUpdate = true
     }
     this.place = resolve(this.area, this.cage)
     const sp = { ...this.baseSpots } as Record<string, Spots[keyof Spots]>

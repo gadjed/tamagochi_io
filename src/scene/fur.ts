@@ -81,22 +81,24 @@ export function colorize(g: THREE.BufferGeometry, fn: (p: THREE.Vector3, n: THRE
  * кружечок, що звужується до кінчика. Край згладжено через fwidth, тож здалеку шерсть
  * плавно зливається в оксамит, а не мерехтить, як при різкому alpha test.
  */
-function shellMaterial(t: number, density: [number, number]) {
+function shellMaterial(density: [number, number], lod: { value: number }) {
   const m = new THREE.MeshStandardMaterial({
     vertexColors: true, roughness: 1, transparent: true, depthWrite: false,
   })
-  // коріння темніше за кінчики: так шерсть отримує об'єм
-  m.color.setScalar(0.8 + 0.22 * t)
+  // усі шари — в одній геометрії: висота шару (0…1) — атрибут furT, тож шерсть — один виклик малювання
   m.onBeforeCompile = (sh) => {
-    sh.uniforms.uT = { value: t }
     sh.uniforms.uDensity = { value: new THREE.Vector2(density[0], density[1]) }
+    // здалеку малюємо кожен другий шар — і робимо їх щільнішими, щоб шерсть не порідшала
+    sh.uniforms.uLod = lod
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vFurUv;')
-      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvFurUv = uv;')
+      .replace('#include <common>', '#include <common>\nattribute float furT;\nvarying vec2 vFurUv;\nvarying float vFurT;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvFurUv = uv;\nvFurT = furT;')
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
 varying vec2 vFurUv;
-uniform float uT;
+varying float vFurT;
+#define uT vFurT
+uniform float uLod;
 uniform vec2 uDensity;
 float furHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`)
       .replace('#include <alphatest_fragment>', `
@@ -115,8 +117,9 @@ float furHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.545
   // здалеку (aa велике) шерстинки розчиняються в рівний напівпрозорий шар
   float far = clamp(aa * 1.4 - 0.25, 0.0, 1.0);
   a = mix(a, (1.0 - uT) * (1.0 - uT) * 0.6, far);
-  diffuseColor.a *= a;
-  diffuseColor.rgb *= 0.92 + 0.16 * furHash(cell + 17.0);
+  diffuseColor.a *= min(1.0, a * uLod);
+  // коріння темніше за кінчики: так шерсть отримує об'єм
+  diffuseColor.rgb *= (0.92 + 0.16 * furHash(cell + 17.0)) * (0.8 + 0.22 * uT);
   if (diffuseColor.a < 0.004) discard;
 }`)
       .replace('#include <dithering_fragment>', `
@@ -127,7 +130,7 @@ float furHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.545
 }
 #include <dithering_fragment>`)
   }
-  m.customProgramCacheKey = () => 'fur-shell-v2'
+  m.customProgramCacheKey = () => 'fur-shell-v3'
   return m
 }
 
@@ -175,26 +178,56 @@ export function furry(g: THREE.BufferGeometry, o: FurOpts) {
     combs.set([c.x, c.y, c.z], i * 3)
   }
 
-  for (let l = 1; l <= o.layers; l++) {
-    const t = l / o.layers
-    const arr = new Float32Array(pos.count * 3)
-    for (let i = 0; i < pos.count; i++) {
+  // усі шари — одна геометрія: вершини шару l ідуть підряд, індекси — від коріння до кінчиків
+  const vc = pos.count, N = o.layers
+  const arr = new Float32Array(vc * 3 * N), tt = new Float32Array(vc * N)
+  const norA = new Float32Array(vc * 3 * N), uvA = new Float32Array(vc * 2 * N)
+  const col = g.attributes.color as THREE.BufferAttribute | undefined
+  const colA = col ? new Float32Array(vc * 3 * N) : null
+  const uv = g.attributes.uv as THREE.BufferAttribute
+  for (let l = 1; l <= N; l++) {
+    const t = l / N, o3 = (l - 1) * vc * 3, o2 = (l - 1) * vc * 2, o1 = (l - 1) * vc
+    for (let i = 0; i < vc; i++) {
       const L = lens[i]
-      arr[i * 3] = pos.getX(i) + nor.getX(i) * L * t + combs[i * 3] * L * t * t
-      arr[i * 3 + 1] = pos.getY(i) + nor.getY(i) * L * t + combs[i * 3 + 1] * L * t * t
-      arr[i * 3 + 2] = pos.getZ(i) + nor.getZ(i) * L * t + combs[i * 3 + 2] * L * t * t
+      arr[o3 + i * 3] = pos.getX(i) + nor.getX(i) * L * t + combs[i * 3] * L * t * t
+      arr[o3 + i * 3 + 1] = pos.getY(i) + nor.getY(i) * L * t + combs[i * 3 + 1] * L * t * t
+      arr[o3 + i * 3 + 2] = pos.getZ(i) + nor.getZ(i) * L * t + combs[i * 3 + 2] * L * t * t
+      norA[o3 + i * 3] = nor.getX(i); norA[o3 + i * 3 + 1] = nor.getY(i); norA[o3 + i * 3 + 2] = nor.getZ(i)
+      uvA[o2 + i * 2] = uv.getX(i); uvA[o2 + i * 2 + 1] = uv.getY(i)
+      if (colA) { colA[o3 + i * 3] = col!.getX(i); colA[o3 + i * 3 + 1] = col!.getY(i); colA[o3 + i * 3 + 2] = col!.getZ(i) }
+      tt[o1 + i] = t
     }
-    const sg = new THREE.BufferGeometry()
-    sg.setIndex(g.index)
-    sg.setAttribute('position', new THREE.BufferAttribute(arr, 3))
-    sg.setAttribute('normal', g.attributes.normal)
-    sg.setAttribute('uv', g.attributes.uv)
-    sg.setAttribute('color', g.attributes.color)
-    const shell = new THREE.Mesh(sg, shellMaterial(t, density))
-    // прозорі шари — від коріння до кінчиків; самозатінення вимкнене (воно теж мерехтіло)
-    shell.renderOrder = l
-    shell.receiveShadow = false
-    group.add(shell)
+  }
+  const idx = g.index!.array
+  const layerIdx = (layers: number[]) => {
+    const out = new Uint32Array(idx.length * layers.length)
+    layers.forEach((l, k) => { for (let j = 0; j < idx.length; j++) out[k * idx.length + j] = idx[j] + (l - 1) * vc })
+    return new THREE.BufferAttribute(out, 1)
+  }
+  const all = Array.from({ length: N }, (_, k) => k + 1)
+  const full = layerIdx(all)
+  // здалеку — кожен другий шар (і обовʼязково кінчики)
+  const half = layerIdx(all.filter((l) => l % 2 === N % 2))
+  const sg = new THREE.BufferGeometry()
+  sg.setIndex(full)
+  sg.setAttribute('position', new THREE.BufferAttribute(arr, 3))
+  sg.setAttribute('normal', new THREE.BufferAttribute(norA, 3))
+  sg.setAttribute('uv', new THREE.BufferAttribute(uvA, 2))
+  if (colA) sg.setAttribute('color', new THREE.BufferAttribute(colA, 3))
+  sg.setAttribute('furT', new THREE.BufferAttribute(tt, 1))
+  sg.computeBoundingSphere()
+  const lod = { value: 1 }
+  const shell = new THREE.Mesh(sg, shellMaterial(density, lod))
+  // прозорі шари — від коріння до кінчиків (порядок індексів); самозатінення вимкнене (воно теж мерехтіло)
+  shell.renderOrder = 1
+  shell.receiveShadow = false
+  group.add(shell)
+  /** 0 — усі шари; 1 — кожен другий (здалеку); 2 — без шерсті, лише основа (дуже далеко) */
+  group.userData.furLod = (level: number) => {
+    shell.visible = level < 2
+    const want = level === 1 ? half : full
+    if (sg.index !== want) sg.setIndex(want)
+    lod.value = level === 1 ? 1.7 : 1
   }
   return group
 }

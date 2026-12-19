@@ -492,6 +492,37 @@ export class PetModel {
   }
 
   /** звільняє відеопам'ять (геометрії, матеріали, текстури) */
+  /** деталізація шерсті: 0 — повна, 1 — здалеку (менше шарів), 2 — дуже далеко (без шерсті) */
+  private detail = 0
+  setDetail(level: number) {
+    if (level === this.detail) return
+    this.detail = level
+    this.root.traverse((o) => (o.userData.furLod as ((l: number) => void) | undefined)?.(level))
+    // дрібниці (очі, відблиски, носик, зубки, подушечки) здалеку не видно — шар 1 камера не малює
+    for (const m of this.fineParts()) m.layers.set(level ? 1 : 0)
+  }
+
+  private fine?: THREE.Mesh[]
+  /** дрібні деталі моделі; тіні від них не видно — їх і не малюємо в карту тіней */
+  private fineParts() {
+    if (this.fine) return this.fine
+    this.fine = []
+    this.root.traverse((o) => {
+      const m = o as THREE.Mesh
+      if (!m.isMesh || o.userData.furLod || m.parent?.userData.furLod || m === (this as { hitbox?: THREE.Object3D }).hitbox) return
+      if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere()
+      let s = 1
+      for (let q: THREE.Object3D | null = m; q && q !== this.root; q = q.parent) s *= Math.max(q.scale.x, q.scale.y, q.scale.z)
+      if (m.geometry.boundingSphere!.radius * s < 0.07) this.fine!.push(m)
+    })
+    return this.fine
+  }
+
+  /** дрібним деталям — без тіні: пару тисяч зайвих малювань у карту тіней за кадр */
+  dropFineShadows() {
+    for (const m of this.fineParts()) m.castShadow = false
+  }
+
   dispose() {
     this.root.traverse((o) => {
       const m = o as THREE.Mesh

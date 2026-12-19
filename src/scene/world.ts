@@ -35,7 +35,10 @@ export class World {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
     this.renderer.shadowMap.enabled = true
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    // PCFSoft у цій версії three вже немає (і так падала на PCF із попередженням)
+    this.renderer.shadowMap.type = THREE.PCFShadowMap
+    // карту тіней перемальовуємо через кадр (див. render): тваринки повільні — різниці не видно, а малювань удвічі менше
+    this.renderer.shadowMap.autoUpdate = false
 
     this.controls = new OrbitControls(this.camera, canvas)
     this.controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }
@@ -168,8 +171,18 @@ export class World {
     k = Math.max(k, 0.05)
     if (k < 1) v.position.copy(t).addScaledVector(d, k)
     v.updateMatrixWorld()
+    // тіні — через кадр; одразу, якщо сонце (за камерою) зрушило
+    const sp = this.sun.position
+    const moved = sp.x !== this.shadowAt.x || sp.z !== this.shadowAt.z || sp.y !== this.shadowAt.y
+    if (moved || (this.frameNo++ & 1) === 0) {
+      this.renderer.shadowMap.needsUpdate = true
+      this.shadowAt.copy(sp)
+    }
     this.renderer.render(this.scene, v)
   }
+
+  private frameNo = 0
+  private shadowAt = new THREE.Vector3(NaN, NaN, NaN)
 
   /** тіні рахуються навколо того, на що дивимося */
   private followSun() {

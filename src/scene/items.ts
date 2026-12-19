@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { baseOf, FOODS, SPECIES, turn, turnRect, type FoodId, type ItemId, type PlaceId, type Placement, type Species, type Spots } from '../config'
 import type { Rect, Zone } from '../brain'
 import type { Cage } from '../state'
-import { at, ball, box, capsule, cyl, mat } from './prims'
+import { at, ball, box, capsule, cyl, mat, merged } from './prims'
 
 /** кругла перешкода; lvl — на якому поверсі (без нього — на дні чи підлозі) */
 /** id — предмет, якому належить перешкода: легкий тваринка може відсунути носом */
@@ -240,20 +240,23 @@ export class Equipment {
       const g = new THREE.Group()
       const rotor = new THREE.Group()
       const rim = mat(0x9775fa, 0.4)
+      // ободи, перекладини й спиці — один меш (крутиться весь ротор)
+      const parts: THREE.Mesh[] = []
       for (const z of [-0.4, 0.4]) {
-        rotor.add(at(new THREE.Mesh(new THREE.TorusGeometry(1.25, 0.07, 10, 48), rim), 0, 0, z))
+        parts.push(at(new THREE.Mesh(new THREE.TorusGeometry(1.25, 0.07, 10, 48), rim), 0, 0, z))
       }
       for (let i = 0; i < 20; i++) {
         const a = (i / 20) * Math.PI * 2
         const rung = cyl(rim, 0.035, 0.035, 0.8)
         rung.rotation.x = Math.PI / 2
-        rotor.add(at(rung, Math.cos(a) * 1.25, Math.sin(a) * 1.25, 0))
+        parts.push(at(rung, Math.cos(a) * 1.25, Math.sin(a) * 1.25, 0))
       }
       for (let i = 0; i < 4; i++) {
         const spoke = box(rim, 2.5, 0.07, 0.07)
         spoke.rotation.z = (i * Math.PI) / 4
-        rotor.add(at(spoke, 0, 0, -0.45))
+        parts.push(at(spoke, 0, 0, -0.45))
       }
+      rotor.add(merged(parts, rim))
       rotor.position.y = 1.45
       this.wheelRotor = rotor
       g.add(rotor, at(box(0x5f3dc4, 0.2, 1.5, 0.15), 0, 0.75, -0.58), at(box(0x5f3dc4, 1.6, 0.12, 0.6), 0, 0.06, -0.4))
@@ -263,17 +266,21 @@ export class Equipment {
     if (has('hayrack')) {
       const g = new THREE.Group()
       const wood = 0xb08968
+      const slats: THREE.Mesh[] = []
       for (let x = -0.9; x <= 0.91; x += 0.3) {
         const slat = box(wood, 0.07, 1.2, 0.07)
         slat.rotation.x = 0.4
-        g.add(at(slat, x, 0.75, 0.2))
+        slats.push(at(slat, x, 0.75, 0.2))
       }
+      g.add(merged(slats))
       const hay = new THREE.Group()
+      const straws: THREE.Mesh[] = []
       for (let i = 0; i < 40; i++) {
         const st = box(0xc9b458, 0.7, 0.035, 0.035)
         st.rotation.set(Math.random(), Math.random() * 3, Math.random() * 2)
-        hay.add(at(st, (Math.random() - 0.5) * 1.4, Math.random() * 0.8, (Math.random() - 0.5) * 0.35))
+        straws.push(at(st, (Math.random() - 0.5) * 1.4, Math.random() * 0.8, (Math.random() - 0.5) * 0.35))
       }
+      hay.add(merged(straws))
       hay.position.set(0, 0.35, -0.05)
       this.hay = hay
       g.add(hay, at(box(wood, 2, 1.3, 0.08), 0, 0.75, -0.3))

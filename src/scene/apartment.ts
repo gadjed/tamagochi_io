@@ -148,6 +148,7 @@ export class Apartment implements Place {
     this.buildWalls()
     this.buildLiving()
     this.buildTrash()
+    this.freezeStatic()
     this.buildKitchen()
     this.buildBedroom()
     const { living: L, kitchen: K, bedroom: B } = ROOMS
@@ -448,6 +449,17 @@ export class Apartment implements Place {
 
   get centerX() {
     return 0
+  }
+
+  /** стіни й меблі нерухомі: локальні матриці рахуємо раз, а не щокадру для тисяч обʼєктів.
+   * Рухоме (вазони, кришка смітника, миски котика, декор, предмети) — як і було */
+  private freezeStatic() {
+    this.root.traverse((o) => { o.updateMatrix(); o.matrixAutoUpdate = false })
+    const live = (o: THREE.Object3D) => o.traverse((x) => { x.matrixAutoUpdate = true })
+    this.root.matrixAutoUpdate = true
+    for (const g of [this.inner, this.poops, this.items.root, this.decorRoot]) live(g)
+    for (const pl of this.plants) { live(pl.pivot); live(pl.soil) }
+    for (const o of [this.lid, this.catBowl, this.catWater, this.foodStation, this.waterStation]) if (o) live(o)
   }
 
   sync() {}

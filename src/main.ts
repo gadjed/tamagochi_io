@@ -44,6 +44,14 @@ import {
 
 const canvas = document.querySelector<HTMLCanvasElement>('#scene')!
 const world = new World(canvas)
+/** деталізація шерсті за відстанню до камери: ближче 16 — уся, до 34 — половина шарів, далі — без шерсті */
+const tmpLod = new THREE.Vector3()
+function detailAt(p: THREE.Vector3) {
+  const d = p.distanceTo(world.camera.position)
+  return d < 16 ? 0 : d < 34 ? 1 : 2
+}
+// лише в розробці: сцена доступна з консолі (профілювання: __world.renderer.info, обʼєкти)
+if (import.meta.env.DEV) (window as unknown as { __world: World }).__world = world
 world.renderer.render(world.scene, world.camera)
 
 const q = new URLSearchParams(location.search)
@@ -468,6 +476,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     p.cage = home.cage.id
     const ce = p.roam ? room : home
     const model = new PetModel(p.species, p.look)
+    model.dropFineShadows()
     const tub = tubMesh(p.species)
     ce.view.inner.add(model.root, tub)
     const brain = new Brain(p, envFor(ce, p.id), hooks)
@@ -688,6 +697,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   /** котик, по якому натиснули: короткий тиць — відкрити його «Характер» */
   function addCat(c: Cat, at?: { x: number; z: number }) {
     const model = new CatModel(c.seed)
+    model.dropFineShadows()
     apt.inner.add(model.root)
     const brain: CatBrain = new CatBrain(c, {
       place: apt,
@@ -1705,6 +1715,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       model.root.rotation.y = cat.heading
       model.root.scale.setScalar(catScale(c))
       model.setBubble(cat.icon() ?? (c.pregnancy && catPregnancy(c) > 0.6 ? '🤰' : null))
+      model.setDetail(detailAt(model.root.getWorldPosition(tmpLod)))
       model.animate(dt, { action: cat.anim(), speed: cat.speed, t, pitch: cat.pitch })
     }
     apt.tick(dt)
@@ -1847,6 +1858,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       pe.model.root.position.set(b.x, b.base + b.y, b.z)
       // залізла в маленьку хатку — не видно (не стирчить крізь дах)
       pe.model.root.visible = !b.hidden
+      if (!b.hidden) pe.model.setDetail(detailAt(pe.model.root.getWorldPosition(tmpLod)))
       if (b.hidden && !hidSaid.has(pe.pet.id)) {
         hidSaid.add(pe.pet.id)
         ui.toast(`🛖 ${pe.pet.name} ${pe.pet.sex === 'f' ? 'сховалась' : 'сховався'} у хатці${b.act.kind === 'sleep' ? ' й спить' : ''}. Вилізе сама — коли захоче`)
