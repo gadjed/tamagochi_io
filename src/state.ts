@@ -1,4 +1,4 @@
-import { ADULT_AGE, INGREDIENTS, SPECIES, type FoodId, type ItemId, type PlaceId, type Placement, type Species } from './config'
+import { ADULT_AGE, INGREDIENTS, SPECIES, type FoodId, type ItemId, type OwnedId, type PlaceId, type Placement, type Species } from './config'
 import { APP_VERSION } from './release'
 import type { Heap } from './heaps'
 import { FEEDER_STOCK, makeCat, randomToy, type CatGear, type CatSex, type CatToy } from './cats'
@@ -74,7 +74,7 @@ export interface Cage {
   tiers: number
   style: number
   table: number
-  owned: ItemId[]
+  owned: OwnedId[]
   /** куди гравець переставив предмети; без запису — на звичному місці */
   place?: Partial<Record<PlaceId, Placement>>
   /** y — на меблях у квартирі (диван, ліжко); без y — на підлозі */

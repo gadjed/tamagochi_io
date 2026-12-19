@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { HAMMOCK_REST_Y, interests, SPECIES, turn, type FoodId, type ItemId, type Spots, type Species } from './config'
+import { baseOf, HAMMOCK_REST_Y, interests, SPECIES, turn, type FoodId, type ItemId, type MultiItem, type PlaceId, type Spot, type Spots, type Species } from './config'
 import type { Tool } from './scene/hand'
 import type { Obstacle } from './scene/items'
 import { clamp, emotionOf, growth, homesick, isAdult, isSick, MAX_POOPS } from './sim'
@@ -326,7 +326,31 @@ export class Brain {
   }
 
   private has(id: ItemId) {
-    return this.c.owned.includes(id)
+    return this.c.owned.some((o) => baseOf(o) === id)
+  }
+
+  /** місце предмета чи його копії («hammock~2») */
+  private spot(id: PlaceId): Spot {
+    return (this.spots as Record<string, Spot>)[id] ?? this.spots[baseOf(id) as keyof Spots]
+  }
+
+  /** усі копії предмета в клітці: кілька гамаків, гризаків, лежанок */
+  private copies(id: MultiItem): PlaceId[] {
+    return this.c.owned.filter((o) => baseOf(o) === id)
+  }
+
+  /** найближчий гамак — у нього стрибають і в ньому лежать уздовж */
+  private nearHammock(): Spot {
+    let best = this.spots.hammock, bd = Infinity
+    for (const id of this.copies('hammock')) {
+      const s = this.spot(id), d = Math.hypot(s.x - this.x, s.z - this.z)
+      if (d < bd) { bd = d; best = s }
+    }
+    return best
+  }
+
+  private pick<T>(list: T[]) {
+    return list[Math.floor(Math.random() * list.length)]
   }
 
   /** предмет є і він цікавий цьому виду (свинці колесо — ні) */
@@ -336,7 +360,7 @@ export class Brain {
 
   /** де спати: лежанка, хатка, гамак — що є і що до вподоби */
   private beds() {
-    return (['bed', 'hut', 'hammock'] as const).filter((id) => this.uses(id))
+    return (['bed', 'hut', 'hammock'] as const).filter((id) => this.uses(id)).flatMap((id) => this.copies(id))
   }
 
   get asleep() {
@@ -582,7 +606,7 @@ export class Brain {
     const active = tired ? 0.3 : 1
     if (this.uses('wheel') && !this.taken('wheel')) opts.push(['wheel', tr.playfulness * 0.8 * active])
     if (this.uses('tunnel') && !this.taken('tunnel')) opts.push(['tunnel', (tr.curiosity + tr.playfulness) * 0.3 * active])
-    if (this.uses('chew') && this.canReach(this.spots.chew.lvl ?? 0)) opts.push(['chew', 15 * active])
+    if (this.uses('chew') && this.copies('chew').some((id) => this.canReach(this.spot(id).lvl ?? 0))) opts.push(['chew', 15 * active])
     if (this.uses('hammock') && Math.random() < 0.15) return this.lounge()
     let r = Math.random() * opts.reduce((n, o) => n + o[1], 0)
     let kind = 'idle'
@@ -603,9 +627,9 @@ export class Brain {
     }
     if (kind === 'sleep') {
       // лежанка на дивані чи хатка на подушці — якщо туди дістане
-      const beds = this.beds().filter((id) => this.canReach(this.spots[id].lvl ?? 0))
+      const beds = this.beds().filter((id) => this.canReach(this.spot(id).lvl ?? 0))
       if (beds.length && Math.random() < 0.7) {
-        const b = this.spots[beds[Math.floor(Math.random() * beds.length)]]
+        const b = this.spot(beds[Math.floor(Math.random() * beds.length)])
         return this.start('sleep', { tx: b.x, tz: b.z, lvl: b.lvl ?? 0 })
       }
       const hides = pois.filter((p) => p.hide)
@@ -628,7 +652,7 @@ export class Brain {
 
   /** полежати в гамаку: застрибнути в тканину й лежати в провисанні */
   private lounge() {
-    const h = this.spots.hammock
+    const h = this.spot(this.pick(this.copies('hammock')))
     return this.start('idle', { tx: h.x + rand(-0.5, 0.5), tz: h.z + rand(-0.2, 0.2), dur: rand(8, 18), lvl: 0, lift: HAMMOCK_REST_Y })
   }
 
@@ -705,12 +729,12 @@ export class Brain {
       case 'sleep': {
         // лежанка, хатка, гамак — найулюбленіше місце для сну; у гамак застрибують
         const beds = this.beds()
-        if (beds.length && Math.random() < (beds.includes('hammock') ? 0.95 : 0.8)) {
+        if (beds.length && Math.random() < (beds.some((b) => baseOf(b) === 'hammock') ? 0.95 : 0.8)) {
           const bed = beds[Math.floor(Math.random() * beds.length)]
-          const b = S[bed]
+          const b = this.spot(bed)
           return this.start('sleep', {
             tx: b.x + rand(-0.15, 0.15), tz: b.z + rand(-0.1, 0.1), lvl: b.lvl ?? 0,
-            ...(bed === 'hammock' ? { lift: HAMMOCK_REST_Y } : {}),
+            ...(baseOf(bed) === 'hammock' ? { lift: HAMMOCK_REST_Y } : {}),
           })
         }
         // шиншили й хом'яки люблять спати високо
@@ -729,7 +753,12 @@ export class Brain {
         const near = Math.hypot(a.x - this.x, a.z - this.z) < Math.hypot(b.x - this.x, b.z - this.z) ? a : b
         return this.start('tunnel', { ...txz(near) })
       }
-      case 'chew': return this.start('chew', { ...txz(turn(S.chew, 0, 1.15)), dur: rand(3, 6), lvl: S.chew.lvl ?? 0 })
+      case 'chew': {
+        // кілька гризаків — бере той, до якого дістає (навмання)
+        const ids = this.copies('chew').filter((id) => this.canReach(this.spot(id).lvl ?? 0))
+        const C = ids.length ? this.spot(this.pick(ids)) : S.chew
+        return this.start('chew', { ...txz(turn(C, 0, 1.15)), dur: rand(3, 6), lvl: C.lvl ?? 0 })
+      }
       case 'gnaw':
       case 'scale': {
         // до ґрат: спереду чи збоку, обличчям назовні; місце не загороджене хатинкою чи мисками
@@ -801,7 +830,7 @@ export class Brain {
     // на меблях у квартирі тікати нікуди, крім краю поверхні
     const onTop = this.place.roam && this.lvl > 0
     // у гамак — найрідніше місце, щоб перечекати переляк: застрибує в тканину
-    if (!onTop && this.uses('hammock')) return this.start('flee', { tx: this.spots.hammock.x, tz: this.spots.hammock.z, lvl: 0, lift: HAMMOCK_REST_Y })
+    if (!onTop && this.uses('hammock')) { const h = this.nearHammock(); return this.start('flee', { tx: h.x, tz: h.z, lvl: 0, lift: HAMMOCK_REST_Y }) }
     if (!onTop && this.uses('house') && !this.place.roam) {
       // у хатинку тікають усі: кожна — на вільне місце всередині, а не в одну точку біля дверей
       const inside = this.freeHutSpot()
@@ -1358,7 +1387,7 @@ export class Brain {
 
   /** довга вісь гамака (у меші це X, з урахуванням повороту): півосі, ближча до поточної орієнтації — щоб не крутитися на 180° */
   private hammockAxis() {
-    const axis = Math.PI / 2 + ((this.spots.hammock.rot ?? 0) * Math.PI) / 2
+    const axis = Math.PI / 2 + ((this.nearHammock().rot ?? 0) * Math.PI) / 2
     const diff = (a: number) => Math.abs(Math.atan2(Math.sin(a - this.heading), Math.cos(a - this.heading)))
     return diff(axis) <= diff(axis + Math.PI) ? axis : axis + Math.PI
   }
@@ -1510,7 +1539,8 @@ export class Brain {
       if (a.kind === 'wander') return this.decide()
       if (a.kind === 'flee') {
         // переховалась у гамаку — лишається в тканині
-        const inH = this.uses('hammock') && Math.hypot(this.x - this.spots.hammock.x, this.z - this.spots.hammock.z) < 1.2
+        const hm = this.nearHammock()
+        const inH = this.uses('hammock') && Math.hypot(this.x - hm.x, this.z - hm.z) < 1.2
         return this.start('hide', { phase: 'do', dur: rand(3, 6), ...(inH ? { lift: HAMMOCK_REST_Y } : {}) })
       }
       a.phase = 'do'

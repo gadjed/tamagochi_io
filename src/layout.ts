@@ -1,6 +1,9 @@
 // Де стоять предмети: у клітці (дно й полиці) або на підлозі квартири. Чиста логіка без DOM і three.js
 import { inRect, type Level, type Ramp } from './brain'
-import { APPROACH, isBuiltin, placeDef, turn, WALL_GAP, WALL_HALF, type ItemId, type PlaceId, type Placement, type Spots } from './config'
+import {
+  APPROACH, baseOf, copyId, isBuiltin, isMulti, maxCopies, placeDef, turn, WALL_GAP, WALL_HALF,
+  type ItemId, type OwnedId, type PlaceId, type Placement, type Spots,
+} from './config'
 import type { Cage } from './state'
 
 export type Placements = Partial<Record<PlaceId, Placement>>
@@ -49,13 +52,29 @@ const onWall = (L: Level, p: Placement) => {
 
 /** що тут стоїть і може мати місце: миски й куплене (крім м'ячика, що котиться, і пляшечки на стінці) */
 const placeable = (area: Area, cage: Cage): PlaceId[] =>
-  [...area.builtins, ...cage.owned.filter((id) => !placeDef(id).fixed && id in area.spots)]
+  [...area.builtins, ...cage.owned.filter((id) => !placeDef(id).fixed && baseOf(id) in area.spots)]
+
+/** скільки однакових предметів уміщає ця клітка (підлога квартири — до 3) */
+export const copyLimit = (cage: Cage) => (cage.id < 0 ? 3 : maxCopies(cage.size))
+
+/** скільки штук цього предмета вже є */
+export const countOf = (cage: Cage, id: ItemId) => cage.owned.filter((o) => baseOf(o) === id).length
+
+/** під яким id поставити ще один такий предмет; null — більше не можна (не кратний чи клітка замала) */
+export function freeCopy(cage: Cage, id: ItemId): OwnedId | null {
+  if (!isMulti(id)) return cage.owned.includes(id) ? null : id
+  for (let k = 1; k <= copyLimit(cage); k++) {
+    const c = copyId(id, k)
+    if (!cage.owned.includes(c)) return c
+  }
+  return null
+}
 
 /** де зараз стоїть кожен предмет: куди переставили, а якщо не влазить (клітку змінили) — на звичному місці */
 export function resolve(area: Area, cage: Cage): Placements {
   const out: Placements = {}
   for (const id of placeable(area, cage)) {
-    const sp = area.spots[id as keyof Spots]
+    const sp = area.spots[baseOf(id) as keyof Spots]
     const p = cage.place?.[id]
     const L = p && area.levels[p.lvl]
     const m = edge(id)
@@ -67,6 +86,9 @@ export function resolve(area: Area, cage: Cage): Placements {
     }
     if (p && L && p.x >= L.minX + m - 1e-6 && p.x <= L.maxX - m + 1e-6 && p.z >= L.minZ + m - 1e-6 && p.z <= L.maxZ - m + 1e-6) {
       out[id] = p
+    } else if (id !== baseOf(id)) {
+      // копія без свого місця (клітку зменшили?) — поруч зі звичним, а не просто в ньому
+      out[id] = { x: sp.x + (Number(id.split('~')[1]) - 1) * 1.6 * (sp.x > 0 ? -1 : 1), z: sp.z, lvl: 0 }
     } else {
       out[id] = { x: sp.x, z: sp.z, lvl: 0 }
     }
@@ -89,7 +111,7 @@ export function placeBlocker(area: Area, cage: Cage, id: PlaceId, at: Placement)
     if (at.x < L.minX + m || at.x > L.maxX - m || at.z < L.minZ + m || at.z > L.maxZ - m) return 'Не влазить — надто близько до краю'
   }
   // до входу чи до колеса тваринка має підійти
-  for (const [dx, dz] of isBuiltin(id) ? [] : APPROACH[id as ItemId] ?? []) {
+  for (const [dx, dz] of isBuiltin(id) ? [] : APPROACH[baseOf(id) as ItemId] ?? []) {
     const q = turn(at, dx, dz)
     if (!inRect(L, q.x, q.z) || area.blocked?.(q.x, q.z, 0.3, at.lvl)) return 'Вхід упирається в стінку — поверни клавішею R'
   }
@@ -114,11 +136,11 @@ export function placeBlocker(area: Area, cage: Cage, id: PlaceId, at: Placement)
 
 /** куди поставити щойно куплене: на звичне місце, а якщо зайнято — у перше вільне.
  * Лежанки й хатки — спершу на полиці (щоб верхні поверхи не пустували) */
-export function autoPlace(area: Area, cage: Cage, id: ItemId): Placement | null {
+export function autoPlace(area: Area, cage: Cage, id: OwnedId): Placement | null {
   const it = placeDef(id)
   const levels = area.levels.map((_, i) => i).filter((i) => !(it.floor && i > 0) && !(area.roam && i > 0))
   const order = !it.floor && levels.length > 1 ? [...levels.filter((i) => i > 0), 0] : levels
-  const sp = area.spots[id as keyof Spots]
+  const sp = area.spots[baseOf(id) as keyof Spots]
   const tryAt = (p: Placement) => (placeBlocker(area, cage, id, p) ? null : p)
   if (it.wall) {
     // уздовж стінок: спершу звичне місце, далі — по периметру
@@ -149,12 +171,16 @@ export function autoPlace(area: Area, cage: Cage, id: ItemId): Placement | null 
 }
 
 /** переставити предмет (уже перевірено placeBlocker): у межах клітки або з однієї в іншу (миски — лише у своїй) */
-export function moveItem(from: Cage, to: Cage, id: PlaceId, at: Placement) {
+export function moveItem(from: Cage, to: Cage, id: PlaceId, at: Placement): PlaceId {
+  // в іншій клітці копія дістає вільний там номер («hammock~2» → «hammock»)
+  let dest = id
   if (from !== to && !isBuiltin(id)) {
     const i = from.owned.indexOf(id)
     if (i >= 0) from.owned.splice(i, 1)
     if (from.place) delete from.place[id]
-    to.owned.push(id)
+    dest = freeCopy(to, baseOf(id)) ?? id
+    to.owned.push(dest)
   }
-  to.place = { ...to.place, [id]: { x: at.x, z: at.z, lvl: at.lvl, ...(at.rot ? { rot: at.rot } : {}) } }
+  to.place = { ...to.place, [dest]: { x: at.x, z: at.z, lvl: at.lvl, ...(at.rot ? { rot: at.rot } : {}) } }
+  return dest
 }

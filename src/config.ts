@@ -84,8 +84,29 @@ export const ITEMS: Record<ItemId, ItemDef> = {
 /** де стоїть предмет: x, z у клітці (чи квартирі), поверх і поворот чвертями оберту (0…3) */
 export interface Placement { x: number; z: number; lvl: number; rot?: number }
 
-/** що можна переставляти: куплене й миски, які є в кожній клітці */
-export type PlaceId = ItemId | 'food' | 'water'
+/** предмети, яких у клітці може бути кілька: у малій клітці — 1, у середній — 2, у великій — 3 */
+export const MULTI = ['hammock', 'chew', 'bed', 'hut'] as const
+export type MultiItem = typeof MULTI[number]
+/** друга й третя копія предмета: «hammock~2», «chew~3» */
+export type CopyId = `${MultiItem}~${2 | 3}`
+/** що лежить у клітці: предмет або його копія */
+export type OwnedId = ItemId | CopyId
+
+export const isMulti = (id: string): id is MultiItem => (MULTI as readonly string[]).includes(id)
+/** скільки однакових предметів уміщає клітка цього розміру */
+export const maxCopies = (size: number) => size + 1
+/** id k-ї копії (k від 1) */
+export const copyId = (id: MultiItem, k: number): OwnedId => (k <= 1 ? id : `${id}~${k}` as CopyId)
+/** сам предмет, без номера копії */
+export function baseOf(id: OwnedId): ItemId
+export function baseOf(id: PlaceId): ItemId | 'food' | 'water'
+export function baseOf(id: PlaceId) {
+  const i = id.indexOf('~')
+  return (i < 0 ? id : id.slice(0, i)) as ItemId | 'food' | 'water'
+}
+
+/** що можна переставляти: куплене (і копії) та миски, які є в кожній клітці */
+export type PlaceId = OwnedId | 'food' | 'water'
 
 /** миски: не продаються, але переставляються в межах своєї клітки */
 export const BUILTINS: Record<'food' | 'water', { name: string; icon: string; r: number }> = {
@@ -97,7 +118,7 @@ export const isBuiltin = (id: PlaceId): id is 'food' | 'water' => id === 'food' 
 
 /** розмір, назва і чи лише на дно — для будь-якого переставного */
 export function placeDef(id: PlaceId): { name: string; r: number; floor?: boolean; fixed?: boolean; wall?: boolean } {
-  return isBuiltin(id) ? { ...BUILTINS[id], floor: true } : ITEMS[id]
+  return isBuiltin(id) ? { ...BUILTINS[id], floor: true } : ITEMS[baseOf(id)]
 }
 
 /** точка поруч із предметом у його власних осях (dx — праворуч, dz — уперед), з урахуванням повороту.

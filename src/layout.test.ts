@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { placeDef } from './config'
-import { autoPlace, moveItem, placeBlocker, resolve, snapWall } from './layout'
+import { autoPlace, copyLimit, countOf, freeCopy, moveItem, placeBlocker, resolve, snapWall } from './layout'
 import { Apartment } from './scene/apartment'
 import { CageView } from './scene/cageView'
 import { makeCage, makeRoom, newGame } from './state'
@@ -162,5 +162,44 @@ describe('сінниця на стінці', () => {
     const room = makeRoom()
     const apt = new Apartment()
     expect(placeBlocker(apt.area, room, 'hayrack', { x: 20, z: 10, lvl: 0 })).toMatch(/клітки/)
+  })
+})
+
+describe('кілька однакових предметів (фідбек)', () => {
+  it('гамаків і гризаків — скільки вміщає клітка: мала 1, середня 2, велика 3; колесо — одне', () => {
+    const s = newGame('guinea', 'С')
+    const cage = s.cages[0]
+    expect(copyLimit(cage)).toBe(1)
+    cage.owned = ['hammock', 'wheel']
+    expect(freeCopy(cage, 'hammock')).toBeNull()
+    expect(freeCopy(cage, 'wheel')).toBeNull()
+    cage.size = 2
+    expect(freeCopy(cage, 'hammock')).toBe('hammock~2')
+    const view = new CageView(cage)
+    for (const id of ['hammock~2', 'hammock~3'] as const) {
+      const at = autoPlace(view.area, cage, id)
+      expect(at).not.toBeNull()
+      cage.place = { ...cage.place, [id]: at! }
+      cage.owned.push(id)
+    }
+    expect(countOf(cage, 'hammock')).toBe(3)
+    expect(freeCopy(cage, 'hammock')).toBeNull()
+    // копії стоять окремо, не одна в одній
+    const r = resolve(view.area, cage)
+    const ps = [r.hammock!, r['hammock~2']!, r['hammock~3']!]
+    for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) expect(Math.hypot(ps[i].x - ps[j].x, ps[i].z - ps[j].z)).toBeGreaterThan(1)
+  })
+
+  it('копію переносять в іншу клітку — там вона дістає вільний номер', () => {
+    const s = newGame('guinea', 'С')
+    const a = s.cages[0]
+    a.size = 1
+    a.owned = ['chew', 'chew~2']
+    const b = makeCage(s, 1)
+    const dest = moveItem(a, b, 'chew~2', { x: 0, z: 0, lvl: 0 })
+    expect(dest).toBe('chew')
+    expect(a.owned).toEqual(['chew'])
+    expect(b.owned).toEqual(['chew'])
+    expect(b.place?.chew).toEqual({ x: 0, z: 0, lvl: 0 })
   })
 })

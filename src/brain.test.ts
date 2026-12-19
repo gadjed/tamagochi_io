@@ -874,3 +874,31 @@ describe('фідбек 0.12.11: їжа й ласка', () => {
     expect(cage.food!).toBeLessThan(100)
   }))
 })
+
+describe('кілька гамаків (фідбек)', () => {
+  it('дві свинки й два гамаки — лежать у різних, а не лише в першому', () => withRandom(41, () => {
+    const s = newGame('guinea', 'А', Math.random, undefined, 'f')
+    const cage = s.cages[0]
+    cage.size = 1
+    s.pets.push(makePet(s, 'guinea', 'Б', Math.random, { sex: 'f', cage: cage.id }))
+    let view = new CageView(cage)
+    for (const id of ['hammock', 'hammock~2'] as const) {
+      const at = autoPlace(view.area, cage, id)!
+      cage.place = { ...cage.place, [id]: at }
+      cage.owned.push(id)
+    }
+    view = new CageView(cage)
+    const S = view.spots as Record<string, { x: number; z: number }>
+    const brains = brainsFor(s, view, s.pets.map((p) => p.id))
+    const used = new Set<string>()
+    for (let i = 0; i < 20 * 60 * 15; i++) {
+      cage.dirt = Math.min(cage.dirt, 20)
+      tick(view, brains, 0.05)
+      for (const b of brains) {
+        if (b.act.phase !== 'do' || b.act.lift === undefined) continue
+        for (const id of ['hammock', 'hammock~2']) if (Math.hypot(b.x - S[id].x, b.z - S[id].z) < 1.2) used.add(id)
+      }
+    }
+    expect([...used].sort()).toEqual(['hammock', 'hammock~2'])
+  }))
+})

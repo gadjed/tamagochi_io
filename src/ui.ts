@@ -1,7 +1,7 @@
 import {
   CAGE_PRICE, CAGE_STYLES, CAPACITY, cookResult, EXPAND_PRICE, FOODS, INGREDIENTS, itemFits, itemInShop, ITEMS,
-  MAX_CAGES, MAX_PETS, RECIPES, shopSections, SPECIES, TABLE_STYLES, TIER_PRICE,
-  type FoodId, type ItemId, type ShopFilter, type Species,
+  isMulti, MAX_CAGES, MAX_PETS, RECIPES, shopSections, SPECIES, TABLE_STYLES, TIER_PRICE,
+  type FoodId, type ItemId, type OwnedId, type ShopFilter, type Species,
 } from './config'
 import { getAccount, isValidEmail } from './account'
 import type { Tool } from './scene/hand'
@@ -16,6 +16,7 @@ import { cageBlocker, cageById, canPay, pay, petById, type Pet, type Save, type 
 import { sound } from './sound'
 import { CAT_ADULT, CAT_GEAR, CAT_MAX, CAT_PRICE, catPregnancy, catScale, isKitten, type CatGear, type CatSex } from './cats'
 import { Preview } from './scene/preview'
+import { copyLimit, countOf, freeCopy } from './layout'
 
 const TOOLS: { id: Tool; icon: string; name: string; hint: string }[] = [
   { id: 'hand', icon: '✋', name: 'Рука', hint: 'Затисни і повільно водь по тваринці чи котику, щоб погладити. Клік — вибрати тваринку, а по котику — відкрити його «Характер». Затисни на предметі (миска, м\'ячик, будиночок, тарілка чи чашка в квартирі…) — переставиш, R — повернути' },
@@ -201,7 +202,7 @@ export interface UIHooks {
   goHome(petId: number): void
   rename(petId: number, name: string): void
   /** знайти місце новому предмету в клітці; рядок — чому не вийшло */
-  placeNew(cageId: number, id: ItemId): string | null
+  placeNew(cageId: number, id: OwnedId): string | null
   /** новий котик у квартирі */
   buyCat(sex: CatSex): void
   /** поставити котячу річ на підлогу; рядок — чому не вийшло */
@@ -605,12 +606,15 @@ export class UI {
   private buyItem(id: ItemId) {
     const it = ITEMS[id]
     const c = this.cage
-    if (c.owned.includes(id) || !canPay(this.s, it.price)) return
-    const no = this.h.placeNew(c.id, id)
+    // гамаків, гризаків, лежанок і хаток може бути кілька — скільки вміщає клітка
+    const slot = freeCopy(c, id)
+    if (!slot || !canPay(this.s, it.price)) return
+    const no = this.h.placeNew(c.id, slot)
     if (no) return this.toast(no)
     pay(this.s, it.price)
-    c.owned.push(id)
-    this.toast(`${it.icon} ${it.name} — у клітці №${c.slot + 1}! Переставити можна рукою 🫳`)
+    c.owned.push(slot)
+    const n = countOf(c, id)
+    this.toast(`${it.icon} ${it.name}${n > 1 ? ` (${n}-й)` : ''} — у клітці №${c.slot + 1}! Переставити можна рукою 🫳`)
     this.h.change()
     this.render()
   }
@@ -936,11 +940,15 @@ export class UI {
       </div>` : ''}
       ${sec.equip ? `<h3>Обладнання для клітки №${c.slot + 1}</h3>
       <div class="list">${items.map((id) => {
-        const it = ITEMS[id], own = c.owned.includes(id)
+        const it = ITEMS[id], n = countOf(c, id), lim = isMulti(id) ? copyLimit(c) : 1
+        const own = n >= lim
+        const many = isMulti(id)
+          ? ` · <b>є ${n}/${lim}</b>${c.size < 2 ? ' (у більшій клітці — більше)' : ''}`
+          : ''
         return `<div class="row-item"><span class="ic">${it.icon}</span>
-          <div><b>${it.name}</b><small>${it.desc}${it.species ? ` · ${fans(id)}` : ''}${!itemFits(id, residents)
+          <div><b>${it.name}</b><small>${it.desc}${it.species ? ` · ${fans(id)}` : ''}${many}${!itemFits(id, residents)
             ? ` · <span class="warn">мешканцям №${c.slot + 1} нецікаво</span>` : ''}</small></div>
-          <button data-buy-item="${id}" ${own || !canPay(s, it.price) ? 'disabled' : ''}>${own ? 'Є' : `🪙 ${it.price}`}</button></div>`
+          <button data-buy-item="${id}" ${own || !canPay(s, it.price) ? 'disabled' : ''}>${own ? (many ? 'Досить' : 'Є') : `🪙 ${it.price}`}</button></div>`
       }).join('')}</div>` : ''}
       ${sec.food ? `<h3>Продукти</h3>
       <div class="list">${INGREDIENTS.map((id) => `

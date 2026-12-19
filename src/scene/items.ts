@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { FOODS, SPECIES, turn, turnRect, type FoodId, type ItemId, type PlaceId, type Placement, type Species, type Spots } from '../config'
+import { baseOf, FOODS, SPECIES, turn, turnRect, type FoodId, type ItemId, type PlaceId, type Placement, type Species, type Spots } from '../config'
 import type { Rect, Zone } from '../brain'
 import type { Cage } from '../state'
 import { at, ball, box, capsule, cyl, mat } from './prims'
@@ -144,7 +144,9 @@ export class Equipment {
     this.water = undefined
     this.hay = this.kibble = this.wheelRotor = undefined
     const has = (id: ItemId) => c.owned.includes(id)
-    const P = (id: PlaceId): Placement => place[id] ?? { x: SPOTS[id as keyof Spots].x, z: SPOTS[id as keyof Spots].z, lvl: 0 }
+    const P = (id: PlaceId): Placement => place[id] ?? { x: SPOTS[baseOf(id) as keyof Spots].x, z: SPOTS[baseOf(id) as keyof Spots].z, lvl: 0 }
+    /** усі копії предмета (гамаків, гризаків може бути кілька) */
+    const each = (id: ItemId) => c.owned.filter((o) => baseOf(o) === id)
     /** поставити предмет на його місце й повернути; userData.item — щоб рукою можна було взяти й переставити */
     const put = (id: PlaceId, g: THREE.Object3D) => {
       const p = P(id)
@@ -304,12 +306,12 @@ export class Equipment {
       obstacle(put('sand', g), 0, 0, 0.55)
     }
 
-    if (has('chew')) {
+    for (const cid of each('chew')) {
       const g = new THREE.Group()
       const log = cyl(0x8a5a32, 0.28, 0.28, 1.3)
       log.rotation.z = Math.PI / 2
       g.add(at(log, 0, 0.28, 0))
-      obstacle(put('chew', g), 0, 0, 0.5)
+      obstacle(put(cid, g), 0, 0, 0.5)
     }
 
     if (has('litter')) {
@@ -319,9 +321,9 @@ export class Equipment {
     }
 
     // на лежанці, у хатці й під гамаком сплять — тож це не перешкоди
-    if (has('bed')) put('bed', bedMesh())
-    if (has('hut')) put('hut', hutMesh())
-    if (has('hammock')) put('hammock', hammockMesh())
+    for (const id of each('bed')) put(id, bedMesh())
+    for (const id of each('hut')) put(id, hutMesh())
+    for (const id of each('hammock')) put(id, hammockMesh())
   }
 
   update(s: Cage) {

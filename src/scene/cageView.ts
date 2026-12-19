@@ -59,7 +59,8 @@ export class CageView implements Place {
     }
     this.place = resolve(this.area, this.cage)
     const sp = { ...this.baseSpots } as Record<string, Spots[keyof Spots]>
-    for (const [id, p] of Object.entries(this.place)) if (id in sp) sp[id] = { x: p.x, z: p.z, lvl: p.lvl, rot: p.rot }
+    // копії («hammock~2») теж мають своє місце
+    for (const [id, p] of Object.entries(this.place)) if (id in sp || id.includes('~')) sp[id] = { x: p.x, z: p.z, lvl: p.lvl, rot: p.rot }
     this.spots = sp as Spots
     this.eq.sync(this.cage, this.place, this.baseSpots, this.dims.halfW, this.houseScale, { levelY: TIER_Y })
   }

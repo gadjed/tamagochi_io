@@ -4,10 +4,10 @@ import { digHole, levelHeaps } from './heaps'
 import { Brain, separatePair, zoneOf, inRect, type Env, type FoodDrop, type HandInfo } from './brain'
 import { CatBrain, type CatEvent } from './cat'
 import {
-  BUILTINS, CAGE_PRICE, EXPAND_PRICE, FOODS, isBuiltin, ITEMS, MAX_CAGES, placeDef, SLOT_STEP, SPECIES, TIER_PRICE,
+  baseOf, BUILTINS, CAGE_PRICE, EXPAND_PRICE, FOODS, isBuiltin, isMulti, ITEMS, MAX_CAGES, placeDef, SLOT_STEP, SPECIES, TIER_PRICE,
   type FoodId, type PlaceId, type Placement, type Species,
 } from './config'
-import { autoPlace, moveItem, placeBlocker, snapWall } from './layout'
+import { autoPlace, copyLimit, freeCopy, moveItem, placeBlocker, snapWall } from './layout'
 import { DECOR, decorBlocker, defaultDecor, freeFloorSpot, type DecorItem } from './decor'
 import {
   FEEDER_REFILL, FEEDER_STOCK, GEAR_SPOT, CAT_CONCEIVE, canCourt, catFertility, catHomeBlocker, catLife, catPregnancy, catScale,
@@ -331,9 +331,9 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     placeNew(cageId, id) {
       const ce = cages.get(cageId)
       // м'ячик і пляшечка місця не мають
-      if (!ce || ITEMS[id].fixed) return null
+      if (!ce || ITEMS[baseOf(id)].fixed) return null
       const at = autoPlace(areaOf(ce), ce.cage, id)
-      if (!at) return `У клітці №${ce.cage.slot + 1} немає вільного місця для «${ITEMS[id].name}». Переставь щось рукою 🫳`
+      if (!at) return `У клітці №${ce.cage.slot + 1} немає вільного місця для «${ITEMS[baseOf(id)].name}». Переставь щось рукою 🫳`
       ce.cage.place = { ...ce.cage.place, [id]: at }
       return null
     },
@@ -854,7 +854,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   const dragPlane = new THREE.Plane()
   const heldDef = (id: Held, dec?: DecorItem): { name: string; r: number; fixed?: boolean } =>
     id === 'decor' ? { ...DECOR[dec?.kind ?? 'cup'], fixed: false } : id === 'ball' ? { ...ITEMS.ball, fixed: false } : placeDef(id)
-  const heldIcon = (id: PlaceId | 'ball') => (isBuiltin(id) ? BUILTINS[id].icon : ITEMS[id].icon)
+  const heldIcon = (id: PlaceId | 'ball') => (isBuiltin(id) ? BUILTINS[id].icon : ITEMS[baseOf(id)].icon)
   const decorOf = (o: THREE.Object3D) => apt.decor.find((d) => d.id === o.userData.decor)
 
   /** предмет під курсором: обладнання, миски, м'ячик */
@@ -959,8 +959,11 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       if (t.ce === room) return "М'ячик — лише в клітку: у квартирі закотиться під диван"
       if (t.at.lvl > 0) return "М'ячик котиться лише по дну"
     }
-    if (t.ce !== drag.from && !isBuiltin(id) && t.ce.cage.owned.includes(id)) {
-      return `${t.ce === room ? 'На підлозі' : `У клітці №${t.ce.cage.slot + 1}`} уже є ${def.name.toLowerCase()}`
+    if (t.ce !== drag.from && !isBuiltin(id) && (id === 'ball' ? t.ce.cage.owned.includes(id) : !freeCopy(t.ce.cage, baseOf(id)))) {
+      const where = t.ce === room ? 'На підлозі' : `У клітці №${t.ce.cage.slot + 1}`
+      return isMulti(baseOf(id)) && id !== 'ball'
+        ? `${where} уже досить: ${def.name.toLowerCase()} — ${copyLimit(t.ce.cage)} шт. (у більшій клітці вміститься більше)`
+        : `${where} уже є ${def.name.toLowerCase()}`
     }
     if (id === 'ball') return null
     return placeBlocker(areaOf(t.ce), t.ce.cage, id, t.at)
@@ -1044,7 +1047,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       if (t.ce !== d.from) syncArea(t.ce)
     }
     // хто бігав у колесі чи спав у хатці, яку забрали, — шукає собі інше заняття
-    const kinds = USES[id] ?? []
+    const kinds = USES[id === 'ball' ? id : baseOf(id)] ?? []
     for (const pe of pets.values()) {
       if ((pe.ce === d.from || pe.ce === t.ce) && kinds.includes(pe.brain.act.kind)) pe.brain.decide()
     }
