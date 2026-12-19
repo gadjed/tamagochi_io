@@ -1138,6 +1138,33 @@ describe('птахи', () => {
     }
   }))
 
+  it('на вигулі папужка літає: здебільшого сидить на меблях, перелітає між ними, а звірятка цими перельотами не користуються', () => withRandom(8, () => {
+    const s = newGame('budgie', 'К', Math.random, undefined, 'f')
+    const apt = new Apartment()
+    expect(apt.ramps.some((r) => r.kind === 'fly' && r.lo.lvl > 0)).toBe(true)
+    const p = s.pets[0]
+    p.roam = true
+    const [b] = brainsFor(s, apt, [p.id])
+    b.x = 20
+    b.z = 12
+    let up = 0, flew = 0, total = 0
+    const tops = new Set<number>()
+    for (let i = 0; i < 20 * 600; i++) {
+      tick(apt, [b], 0.05)
+      p.stats.energy = Math.max(p.stats.energy, 60)
+      total++
+      if (b.lvl > 0 && !b.climbing) { up++; tops.add(b.lvl) }
+      if (b.anim() === 'fly') flew++
+      // по-звірячому не лізе й не стрибає
+      if (b.climbing) expect(b.anim()).toBe('fly')
+    }
+    // і сидить, і літає; на підлозі — менша частина часу
+    expect(up / total).toBeGreaterThan(0.45)
+    expect((up + flew) / total).toBeGreaterThan(0.6)
+    expect(flew).toBeGreaterThan(40)
+    expect(tops.size).toBeGreaterThanOrEqual(3)
+  }))
+
   it('звірятко не оселиться в пташиній клітці, а папужка — у звичайній', () => {
     const s = newGame('hamster', 'Х', seeded(2), undefined, 'f')
     const bird = makeCage(s, 1)

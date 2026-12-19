@@ -848,18 +848,24 @@ export class Brain {
     const st = this.p.stats, tr = this.p.traits
     const food = this.nearestFood()
     const tired = homesick(this.p, this.roamT)
+    // птах на підлозі лише трохи потупцяє — і злітає
+    const floorK = isBird(this.p.species) ? 0.25 : 1
     const opts: [string, number][] = [
-      ['idle', tired ? 50 : 20],
-      ['wander', 35 + tr.curiosity * 0.4],
-      ['poi', tired ? 10 : 40 + tr.curiosity * 0.4],
-      ['groom', 10],
+      ['idle', (tired ? 50 : 20) * floorK],
+      ['wander', (35 + tr.curiosity * 0.4) * floorK],
+      ['poi', (tired ? 10 : 40 + tr.curiosity * 0.4) * floorK],
+      ['groom', 10 * floorK],
     ]
     if (food && st.satiety < 92) opts.push(['eat', 200])
     if (st.energy < 40) opts.push(['sleep', (50 - st.energy) * 4])
     if (this.socialCd <= 0 && this.sociable().length) opts.push(['meet', 25])
     // стрибуни й хом'як самі вилазять на меблі, до яких дістають
     const tops = this.reachableTops()
-    if (tops.length && !tired) opts.push(['perch', 15 + tr.curiosity * 0.2])
+    const bird = isBird(this.p.species)
+    // птах на підлозі — ненадовго: здебільшого злітає на меблі
+    if (tops.length && !tired) opts.push(['perch', bird ? 90 + tr.curiosity * 0.4 : 15 + tr.curiosity * 0.2])
+    // втомлений чи скучив за кліткою птах не тупцяє підлогою, а чекає нагорі
+    if (tops.length && bird && tired) opts.push(['perch', 120])
     // предмети, які винесли на підлогу квартири
     const active = tired ? 0.3 : 1
     if (this.uses('wheel') && !this.taken('wheel')) opts.push(['wheel', tr.playfulness * 0.8 * active])
@@ -870,7 +876,12 @@ export class Brain {
     let kind = 'idle'
     for (const [k, w] of opts) if ((r -= w) <= 0) { kind = k; break }
     if (kind === 'perch') {
-      const lvl = tops[Math.floor(Math.random() * tops.length)]
+      // птах злітає на меблі поблизу (у тій самій кімнаті), а не йде пішки через усю квартиру
+      const takeoff = (i: number) => Math.min(...this.place.ramps
+        .filter((r) => r.kind === 'fly' && r.lo.lvl === 0 && r.hi.lvl === i).map((r) => Math.hypot(r.lo.x - this.x, r.lo.z - this.z)))
+      const close = bird ? [...tops].sort((a, b) => takeoff(a) - takeoff(b)).slice(0, 4) : []
+      const pool = close.length ? close : tops
+      const lvl = pool[Math.floor(Math.random() * pool.length)]
       const L = this.levelRect(lvl), m = 0.3
       return this.start('wander', {
         tx: rand(L.minX + m, Math.max(L.minX + m, L.maxX - m)),
@@ -897,10 +908,12 @@ export class Brain {
       const p = hides[Math.floor(Math.random() * hides.length)]
       if (p) return this.start('sleep', { tx: p.x, tz: p.z })
     }
+    // птах по підлозі далеко не ходить: кілька кроків поруч, а далі — злітає
+    if (bird && kind === 'poi') kind = 'wander'
     if (kind === 'wander') {
       // переважно — недалеко, іноді — в іншу кімнату
-      if (Math.random() < 0.7) {
-        const a = Math.random() * Math.PI * 2, d = rand(3, 9)
+      if (bird || Math.random() < 0.7) {
+        const a = Math.random() * Math.PI * 2, d = bird ? rand(1.5, 4) : rand(3, 9)
         const L = this.place.levels[0]
         return this.start('wander', {
           tx: THREE.MathUtils.clamp(this.x + Math.cos(a) * d, L.minX + 1, L.maxX - 1),
@@ -925,7 +938,11 @@ export class Brain {
     const food = this.nearestFood()
     const opts: [string, number][] = [['idle', 30], ['wander', 40], ['groom', 15]]
     if (st.energy < 40) opts.push(['sleep', (50 - st.energy) * 4])
-    if (down) opts.push(['down', homesick(this.p, this.roamT) ? 60 : 25])
+    const bird = isBird(this.p.species)
+    if (down) opts.push(['down', bird ? 10 : homesick(this.p, this.roamT) ? 60 : 25])
+    // птах перелітає з меблів на меблі
+    const others = bird ? this.reachableTops().filter((i) => i !== this.lvl && this.connected(this.lvl, i)) : []
+    if (others.length) opts.push(['fly', 15 + this.p.traits.curiosity * 0.15])
     if (food && st.satiety < 92) opts.push(['eat', 200])
     let r = Math.random() * opts.reduce((n, o) => n + o[1], 0)
     let kind = 'idle'
@@ -933,7 +950,9 @@ export class Brain {
     if (kind === 'eat') return this.begin('eat', food)
     if (kind === 'down') {
       // останній перехід на підлогу (з підлокітника чи подушки — через сидіння чи ліжко)
-      const ways = this.place.ramps.filter((q) => this.canUse(q) && q.lo.lvl === 0 && this.connected(this.lvl, q.hi.lvl))
+      let ways = this.place.ramps.filter((q) => this.canUse(q) && q.lo.lvl === 0 && this.connected(this.lvl, q.hi.lvl))
+      // птах злітає просто вниз — біля тих меблів, де сидить, а не біля будь-яких у квартирі
+      if (bird) ways = [...ways].sort((a, b) => Math.hypot(a.hi.x - this.x, a.hi.z - this.z) - Math.hypot(b.hi.x - this.x, b.hi.z - this.z)).slice(0, 2)
       const w = ways[Math.floor(Math.random() * ways.length)]
       // злізла — відходить на кілька кроків, а не стовбичить біля меблів
       const dx = w.lo.x - w.hi.x, dz = w.lo.z - w.hi.z, d = Math.hypot(dx, dz) || 1
@@ -942,6 +961,15 @@ export class Brain {
       return this.start('wander', { tx: away ? ax : w.lo.x, tz: away ? az : w.lo.z, lvl: 0 })
     }
     const m = 0.6
+    if (kind === 'fly') {
+      // частіше — на сусідні меблі, куди долетить одним махом
+      const d = this.hopsTo(this.lvl)
+      const near = others.filter((i) => d[i] === 1)
+      const pool = near.length && Math.random() < 0.75 ? near : others
+      const lvl = pool[Math.floor(Math.random() * pool.length)]
+      const T = this.levelRect(lvl), mm = Math.min(m, (T.maxX - T.minX) / 2, (T.maxZ - T.minZ) / 2)
+      return this.start('wander', { tx: rand(T.minX + mm, T.maxX - mm), tz: rand(T.minZ + mm, T.maxZ - mm), lvl })
+    }
     if (kind === 'wander') {
       return this.start('wander', {
         tx: rand(L.minX + m, Math.max(L.minX + m, L.maxX - m)),
@@ -950,6 +978,8 @@ export class Brain {
       })
     }
     if (kind === 'sleep') return this.start('sleep', { phase: 'do', dur: 999 })
+    // птах нагорі сидить довго: роздивляється, чистить пір'я, щебече
+    if (bird && kind === 'idle') return this.start(Math.random() < 0.3 ? 'sing' : 'idle', { phase: 'do', dur: rand(4, 10) })
     this.begin(kind as Kind)
   }
 
@@ -1851,6 +1881,16 @@ export class Brain {
       if (!way) { a.lvl = this.lvl; return }
       const { r, up } = way
       const end = up ? r.lo : r.hi
+      // птах у квартирі злітає просто звідси, де стоїть, — якщо це та сама кімната (крізь стіни не літає)
+      if (r.kind === 'fly' && pl.roam) {
+        const to = up ? r.hi : r.lo
+        const here = zoneOf(pl, this.x, this.z)
+        if (here >= 0 && here === zoneOf(pl, to.x, to.z) && Math.hypot(to.x - this.x, to.z - this.z) < 22) {
+          const me = { x: this.x, z: this.z, lvl: this.lvl }
+          this.climb = { r: up ? { lo: me, hi: to, kind: 'fly' } : { lo: to, hi: me, kind: 'fly' }, up, k: 0 }
+          return
+        }
+      }
       if (Math.hypot(end.x - this.x, end.z - this.z) < 0.25) {
         this.climb = { r, up, k: 0 }
         return

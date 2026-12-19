@@ -20,8 +20,19 @@ export function devSave(q: URLSearchParams): { s: Save; after?: (g: Game) => voi
     const sp = (kind && kind in SPECIES ? kind : 'hamster') as Species
     const s = newGame(sp, 'Тест', rnd)
     s.pets[0].stats.trust = 70
-    s.cages[0].owned = ['house', 'wheel', 'bottle'].filter((id) => id !== 'wheel' || SPECIES[sp].climber) as Save['cages'][0]['owned']
-    return { s }
+    s.cages[0].owned = (SPECIES[sp].bird ? ['nest', 'swing', 'mirror', 'bottle'] : ['house', 'wheel', 'bottle'].filter((id) => id !== 'wheel' || SPECIES[sp].climber)) as Save['cages'][0]['owned']
+    // ?roam — тваринка (і ще одна, того ж виду) одразу на вигулі; камера — на вітальню
+    if (!q.has('roam')) return { s }
+    s.pets.push(makePet(s, sp, 'Друга', rnd, { sex: 'm', cage: s.cages[0].id }))
+    for (const p of s.pets) { p.roam = true; p.stats.trust = 70 }
+    return {
+      s,
+      after: (g) => {
+        g.world.controls.target.set(22, 2, 22)
+        g.world.camera.position.set(22, 22, 44)
+        g.world.flyTo(22, 22)
+      },
+    }
   }
   const s = newGame('hamster', 'Буся', rnd, undefined, 'f')
   s.coins = 900

@@ -187,7 +187,34 @@ export class Apartment implements Place {
         this.ramps.push({ lo: { x: w.lo.x, z: w.lo.z, lvl: from }, hi: { x: w.hi.x, z: w.hi.z, lvl }, kind: 'climb' })
       }
     })
+    this.ramps.push(...this.flights())
     this.baseBoxes = this.boxes
+  }
+
+  /** перельоти птахів: з підлоги — на будь-які меблі (звідти ж, звідки стрибають звірятка), на підлокітники
+   * й подушки — тими ж шляхами, а між меблями — напряму, якщо вони в одній кімнаті й недалеко */
+  private flights(): Ramp[] {
+    const out: Ramp[] = []
+    this.perches.forEach((p, i) => {
+      const hi = edgeOf(p.top, p.from, 0.6)
+      out.push({ lo: { x: p.from.x, z: p.from.z, lvl: 0 }, hi: { x: hi.x, z: hi.z, lvl: i + 1 }, kind: 'fly' })
+    })
+    for (const r of this.ramps) if (r.lo.lvl > 0 || r.hi.lvl > this.perches.length) out.push({ lo: r.lo, hi: r.hi, kind: 'fly' })
+    const zone = (L: Rect) => this.zones.findIndex((z) => inRect(z, (L.minX + L.maxX) / 2, (L.minZ + L.maxZ) / 2))
+    const near = (L: Rect, x: number, z: number) => edgeOf(L, { x, z }, Math.min(0.6, (L.maxX - L.minX) / 2, (L.maxZ - L.minZ) / 2))
+    const L = this.levels
+    for (let a = 1; a < L.length; a++) {
+      for (let b = a + 1; b < L.length; b++) {
+        if (zone(L[a]) !== zone(L[b]) || zone(L[a]) < 0) continue
+        const ca = { x: (L[a].minX + L[a].maxX) / 2, z: (L[a].minZ + L[a].maxZ) / 2 }
+        const cb = { x: (L[b].minX + L[b].maxX) / 2, z: (L[b].minZ + L[b].maxZ) / 2 }
+        if (Math.hypot(ca.x - cb.x, ca.z - cb.z) > 14) continue
+        const pa = near(L[a], cb.x, cb.z), pb = near(L[b], ca.x, ca.z)
+        const [lo, hi] = L[a].y <= L[b].y ? [{ ...pa, lvl: a }, { ...pb, lvl: b }] : [{ ...pb, lvl: b }, { ...pa, lvl: a }]
+        out.push({ lo, hi, kind: 'fly' })
+      }
+    }
+    return out
   }
 
   /** перебудувати предмети на підлозі: після перенесення чи завантаження */
