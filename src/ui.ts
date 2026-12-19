@@ -17,6 +17,7 @@ import { sound } from './sound'
 import { CAT_ADULT, CAT_GEAR, CAT_MAX, CAT_PRICE, catPregnancy, catScale, isKitten, type CatGear, type CatSex } from './cats'
 import { Preview } from './scene/preview'
 import { copyLimit, countOf, freeCopy } from './layout'
+import { cardText, catTraits, familyOf, offers, rehomeBlocker, type Family } from './rehome'
 
 const TOOLS: { id: Tool; icon: string; name: string; hint: string }[] = [
   { id: 'hand', icon: '✋', name: 'Рука', hint: 'Затисни і повільно водь по тваринці чи котику, щоб погладити. Клік — вибрати тваринку, а по котику — відкрити його «Характер». Затисни на предметі (миска, м\'ячик, будиночок, тарілка чи чашка в квартирі…) — переставиш, R — повернути' },
@@ -209,9 +210,11 @@ export interface UIHooks {
   buyGear(id: CatGear): string | null
   /** «Створити акаунт» у налаштуваннях: відкрити вікно створення акаунта */
   account(): void
+  /** тваринка чи котик їде в нову родину: прибрати зі сцени */
+  rehome(who: 'pet' | 'cat', id: number, family: Family): void
 }
 
-type Modal = 'shop' | 'kitchen' | 'traits' | 'goals' | 'adopt' | 'settings' | 'cat'
+type Modal = 'shop' | 'kitchen' | 'traits' | 'goals' | 'adopt' | 'settings' | 'cat' | 'rehome' | 'farewell' | 'cards'
 
 export class UI {
   tool: Tool = 'hand'
@@ -230,6 +233,10 @@ export class UI {
   private petsKey = ''
   /** котик, чий «Характер» відкрито */
   private catId = 0
+  /** кому шукаємо родину: анкети (щоб не мінялися при перемальовуванні) і обрана */
+  private rehome: { who: 'pet' | 'cat'; id: number; offers: { family: Family; fit: number }[]; pick?: Family } | null = null
+  /** скільки листівок ще не прочитано */
+  unread = 0
   /** тваринка чи котик крупним планом у «Характері» */
   private preview = new Preview()
 
@@ -259,6 +266,7 @@ export class UI {
         <button data-modal="goals">🏆 Завдання <span id="goals-badge"></span></button>
         <button data-modal="traits">📖 Характер</button>
         <button data-mute>${sound.muted ? '🔇 Без звуку' : '🔊 Звук'}</button>
+        <button data-modal="cards" id="cards-btn" hidden>📮 Листівки <span id="cards-badge"></span></button>
         <button data-modal="settings">⚙️ Налаштування</button>
         <small class="keys">WASD — ходити · C — присісти<br>Q / E — повернути погляд<br>Z / X — нахилити (згори / збоку)<br>R — повернути предмет у руці<br>ПКМ — обертати · коліщатко — зум</small>
       </div>
@@ -381,6 +389,14 @@ export class UI {
       if (d.rename !== undefined) this.rename()
       if (d.renameCat !== undefined) this.renameCat()
       if (d.openCat) this.openCat(Number(d.openCat))
+      if (d.findHome) this.startRehome(d.findHome as 'pet' | 'cat', Number(d.homeId))
+      if (d.pickFamily && this.rehome) {
+        this.rehome.pick = this.rehome.offers.find((o) => o.family.id === d.pickFamily)?.family
+        this.modal = 'farewell'
+        this.render()
+      }
+      if (d.rehomeBack !== undefined && this.rehome) { this.rehome.pick = undefined; this.modal = 'rehome'; this.render() }
+      if (d.farewell !== undefined) this.farewell()
       if (d.account !== undefined) this.h.account()
       if (d.reset !== undefined) {
         if (this.confirmReset) return this.h.reset()
@@ -403,6 +419,7 @@ export class UI {
     this.setTool('hand')
     this.renderGoals()
     this.renderPets()
+    this.renderCards()
   }
 
   get pet() {
@@ -796,6 +813,9 @@ export class UI {
               <small class="ach-count">${has ? '✅ Виконано' : achieveProgressText(p)}</small></div></div>`
         }).join('')}</div>`
     } else if (this.modal === 'cat') body = this.catBody()
+    else if (this.modal === 'rehome') body = this.rehomeBody()
+    else if (this.modal === 'farewell') body = this.farewellBody()
+    else if (this.modal === 'cards') body = this.cardsBody()
     else body = this.traitsBody()
     // те саме вікно перемальовується (купівля, повзунки) — прокрутка лишається, де була
     const old = dlg.querySelector<HTMLElement>('.card')
@@ -817,18 +837,116 @@ export class UI {
   private mountPreview() {
     const slot = document.querySelector<HTMLElement>('#modal .preview-slot')
     if (!slot) return
-    if (this.modal === 'traits') {
-      const p = this.pet
+    const r = this.rehome
+    const asPet = this.modal === 'traits' || ((this.modal === 'rehome' || this.modal === 'farewell') && r?.who === 'pet')
+    const asCat = this.modal === 'cat' || ((this.modal === 'rehome' || this.modal === 'farewell') && r?.who === 'cat')
+    if (asPet) {
+      const p = this.modal === 'traits' ? this.pet : petById(this.s, r!.id)
+      if (!p) return
       this.preview.show({
         kind: 'pet', key: `p${p.id}:${isAdult(p) ? 1 : Math.round(growth(p) * 10)}`, species: p.species, look: p.look,
         growth: growth(p), fur: p.stats.fur, belly: pregnancyProgress(p),
       })
-    } else if (this.modal === 'cat') {
-      const c = this.s.cats.find((x) => x.id === this.catId)
+    } else if (asCat) {
+      const c = this.s.cats.find((x) => x.id === (this.modal === 'cat' ? this.catId : r!.id))
       if (!c) return
       this.preview.show({ kind: 'cat', key: `c${c.id}:${Math.round(catScale(c) * 10)}`, seed: c.seed, scale: catScale(c) })
     }
     slot.append(this.preview.canvas)
+  }
+
+  /** почати пошук родини: три анкети */
+  private startRehome(who: 'pet' | 'cat', id: number) {
+    const p = who === 'pet' ? petById(this.s, id) : undefined
+    const c = who === 'cat' ? this.s.cats.find((x) => x.id === id) : undefined
+    const w = p ? { kind: 'pet' as const, pet: p } : c ? { kind: 'cat' as const, cat: c } : null
+    if (!w) return
+    const no = rehomeBlocker(this.s, w)
+    if (no) return this.toast(`🏡 Поки не можна: ${no}`)
+    this.rehome = { who, id, offers: offers(p ? p.traits : catTraits(c!)) }
+    this.modal = 'rehome'
+    this.render()
+  }
+
+  private rehomeName() {
+    const r = this.rehome
+    if (!r) return ''
+    return (r.who === 'pet' ? petById(this.s, r.id)?.name : this.s.cats.find((c) => c.id === r.id)?.name) ?? ''
+  }
+
+  private rehomeBody() {
+    const r = this.rehome
+    if (!r) return ''
+    const name = esc(this.rehomeName())
+    const best = Math.max(...r.offers.map((o) => o.fit))
+    return `
+      <div class="preview-slot"></div>
+      <h2>🏡 Нова родина для ${name}</h2>
+      <p class="muted">Ці родини написали листи — мріють забрати ${name} до себе. Обери, кому довіриш. Монет за це не буде: головне, щоб там було добре. А звідти писатимуть листівки 📮</p>
+      <div class="list families">${r.offers.map((o) => `
+        <div class="row-item family">
+          <span class="ic">${o.family.icon}</span>
+          <div><b>${o.family.name}</b><small>${o.family.about}</small>
+            <div class="bar-mini"><em style="width:${o.fit}%"></em></div>
+            <small>${o.fit === best ? '💚 Найкраще пасує характеру' : o.fit >= 60 ? '🙂 Пасує' : '🤔 Пасує не дуже'} · ${o.fit}%</small></div>
+          <button data-pick-family="${o.family.id}">Обрати</button>
+        </div>`).join('')}
+      </div>`
+  }
+
+  private farewellBody() {
+    const r = this.rehome
+    const f = r?.pick
+    if (!r || !f) return ''
+    const name = esc(this.rehomeName())
+    return `
+      <div class="preview-slot"></div>
+      <h2>👋 ${name} їде до: ${f.icon} ${f.name}</h2>
+      <p>${f.about}.</p>
+      <p class="muted">Наостанок можна погладити й сказати «бувай». Перша листівка прийде вже скоро — подивишся, як ${name} живеться.</p>
+      <div class="row">
+        <button class="primary" data-farewell>🧺💕 Попрощатися</button>
+        <button data-rehome-back>Інша родина</button>
+        <button data-close>Передумати</button>
+      </div>`
+  }
+
+  private farewell() {
+    const r = this.rehome
+    if (!r?.pick) return
+    const name = this.rehomeName()
+    this.h.rehome(r.who, r.id, r.pick)
+    this.toast(`🧺💕 ${name} поїхала до: ${r.pick.icon} ${r.pick.name}. Чекай листівку 📮`)
+    this.rehome = null
+    this.close()
+  }
+
+  /** альбом листівок від тих, хто поїхав у нові родини */
+  private cardsBody() {
+    const list = [...(this.s.rehomed ?? [])].reverse()
+    this.unread = 0
+    this.renderCards()
+    const date = (ms: number) => new Date(ms).toLocaleString('uk-UA', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
+    return `
+      <h2>📮 Листівки</h2>
+      ${list.length ? list.map((r) => {
+        const f = familyOf(r.family)
+        return `<div class="postcard">
+          <b>${f.icon} ${esc(r.name)} — у ${f.name}</b>
+          ${r.cards.length
+            ? [...r.cards].reverse().map((c) => `<p>💌 ${esc(cardText(r, c.joy))}<br><small class="muted">${date(c.at)}</small></p>`).join('')
+            : '<p class="muted">Листівка вже в дорозі…</p>'}
+        </div>`
+      }).join('') : '<p class="muted">Поки порожньо. Коли знайдеш комусь нову родину, звідти писатимуть сюди.</p>'}`
+  }
+
+  /** кнопка «Листівки»: видно, коли хтось уже поїхав; значок — скільки нових */
+  renderCards() {
+    const b = document.querySelector<HTMLElement>('#cards-btn')
+    if (!b) return
+    b.hidden = !this.s.rehomed?.length
+    const badge = document.querySelector<HTMLElement>('#cards-badge')
+    if (badge) badge.textContent = this.unread ? String(this.unread) : ''
   }
 
   private catBody() {
@@ -861,7 +979,8 @@ export class UI {
           <button data-unfix-cat="${c.id}" ${!canPay(s, UNFIX_PRICE.cat) ? 'disabled' : ''}>🩺 Скасувати · 🪙 ${UNFIX_PRICE.cat}</button>`
         : `${s.settings?.noBreed ? '<b>🚫 вимкнено в налаштуваннях</b>' : pillLeft(s) ? `<b>💊 таблетки ще ${leftText(pillLeft(s))}</b>` : 'можливі'}
           <button data-fix-cat="${c.id}" ${fixBlocker(c) || !canPay(s, FIX_PRICE.cat) ? 'disabled' : ''} title="${fixBlocker(c) ?? 'Кошенят не буде, а бійок — менше. Скасувати можна, але дорожче'}">🩺 Стерилізувати · 🪙 ${FIX_PRICE.cat}</button>`}</p>
-      <p class="muted">Погладь рукою ✋ — муркоче, але довго не терпить. Пір'їнкою 🪶 — гратиметься.</p>`
+      <p class="muted">Погладь рукою ✋ — муркоче, але довго не терпить. Пір'їнкою 🪶 — гратиметься.</p>
+      ${this.homeButton('cat', c.id, rehomeBlocker(s, { kind: 'cat', cat: c }))}`
   }
 
   /** куди оселиться тваринка цього виду, або причина, чому нікуди */
@@ -1080,6 +1199,15 @@ export class UI {
       ${s.cages.length > 1 ? `<h3>Переселити</h3><div class="row">${s.cages.map((c) => {
         const no = c.id === p.cage ? null : cageBlocker(s, p, c)
         return `<button data-move="${c.id}" ${c.id === p.cage || no ? 'disabled' : ''} title="${no ? esc(no) : ''}">${c.tiers ? '🪜' : '🏠'} №${c.slot + 1} · ${CAGE_STYLES[c.style].name}${no ? ' 🚫' : ''}</button>`
-      }).join('')}</div>` : ''}`
+      }).join('')}</div>` : ''}
+      ${this.homeButton('pet', p.id, rehomeBlocker(s, { kind: 'pet', pet: p }))}`
+  }
+
+  /** «Знайти нову родину» — внизу «Характеру»; якщо не можна — пояснюємо чому */
+  private homeButton(who: 'pet' | 'cat', id: number, no: string | null) {
+    return `<h3>🏡 Нова родина</h3>
+      <p class="muted">Забагато друзів у домі? Можна знайти комусь добру родину — без продажу, вони самі напишуть. Звідти приходитимуть листівки.</p>
+      <button data-find-home="${who}" data-home-id="${id}" ${no ? 'disabled' : ''} title="${no ? esc(no) : ''}">🏡 Знайти нову родину</button>
+      ${no ? `<small class="muted"> — ${esc(no)}</small>` : ''}`
   }
 }

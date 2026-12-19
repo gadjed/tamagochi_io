@@ -1,6 +1,7 @@
 import { ADULT_AGE, INGREDIENTS, SPECIES, type FoodId, type ItemId, type OwnedId, type PlaceId, type Placement, type Species } from './config'
 import { APP_VERSION } from './release'
 import type { Heap } from './heaps'
+import type { Rehomed } from './rehome'
 import { FEEDER_STOCK, makeCat, randomToy, type CatGear, type CatSex, type CatToy } from './cats'
 import type { DecorItem } from './decor'
 import { emptyGoals, type Goals } from './goals'
@@ -146,6 +147,8 @@ export interface Save {
   settings?: { free?: boolean; noBreed?: boolean }
   /** до коли (мс, реальний час) діють антизаплідні таблетки — для всіх тваринок і котиків */
   pill?: number
+  /** хто поїхав у нову родину — і листівки від них */
+  rehomed?: Rehomed[]
   /** версія гри, яка востаннє зберігала гру */
   ver?: string
 }

@@ -27,6 +27,7 @@ import {
   applyOffline, attemptTrick, clamp, eat, growth, homesick, isAdult, isSick, mixed, mood, overcrowd, pregnancyProgress,
   OFFLINE_CAP_SEC, OFFLINE_SCALE, stress, tickCage, tickNeeds, trickBlocker,
 } from './sim'
+import { cardText, dueCards, sendOff } from './rehome'
 import { conceive, crowdDrift, dueNow, giveBirth, homeBlocker, meet, relKey, type Meeting } from './social'
 import { sound, type Voice } from './sound'
 import {
@@ -348,6 +349,39 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     },
     buyGear(id) {
       return addGear(id) ? null : 'На підлозі немає вільного місця — переставь щось'
+    },
+    rehome(who, id, family) {
+      // прощальні сердечка над тим, хто їде
+      const el = document.createElement('div')
+      el.className = 'sims-blur farewell'
+      el.innerHTML = '<i>🧺</i><i>💕</i><i>👋</i><i>💖</i><i>🏡</i>'
+      document.body.append(el)
+      setTimeout(() => el.remove(), 2600)
+      sound.play('love', 0, 1)
+      if (who === 'pet') {
+        const pe = pets.get(id)
+        if (!pe) return
+        for (const o of pets.values()) if (o !== pe && o.brain.partner?.p.id === id) o.brain.decide()
+        for (const [k, bl] of blurs) if (bl.a === pe || bl.b === pe) { bl.el.remove(); blurs.delete(k) }
+        pe.model.root.removeFromParent()
+        pe.tub.removeFromParent()
+        pe.model.dispose()
+        pets.delete(id)
+        sendOff(s, { kind: 'pet', pet: pe.pet }, family)
+        houseFor(pe.ce === room ? cages.get(pe.pet.cage)! : pe.ce)
+        if (!pets.has(s.selected)) s.selected = s.pets[0]?.id ?? 0
+        ui.renderPets(true)
+      } else {
+        const ce = catEnts.get(id)
+        if (!ce) return
+        ce.model.root.removeFromParent()
+        catEnts.delete(id)
+        sendOff(s, { kind: 'cat', cat: ce.cat }, family)
+        if (catHover === ce) catHover = null
+        for (const o of catEnts.values()) o.brain.decide()
+      }
+      ui.renderCards()
+      save()
     },
     rename(petId, name) {
       const p = s.pets.find((x) => x.id === petId)
@@ -1819,6 +1853,15 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
 
     if ((slowIn -= dt) <= 0) {
       slowIn = 1
+      // листівки від тих, хто поїхав у нові родини
+      const cards = dueCards(s)
+      if (cards.length) {
+        ui.unread += cards.length
+        ui.renderCards()
+        for (const c of cards) ui.toast(`📮 Листівка! ${cardText(c.r, c.joy)}`)
+        sound.play('success')
+        save()
+      }
       for (const ce of cages.values()) {
         const crowd = crowdOf(ce)
         crowdDrift(s, petsOf(ce).map((pe) => pe.pet), crowd + (mixed(s, ce.cage) ? 0.5 : 0), 1)

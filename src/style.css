@@ -87,6 +87,9 @@ button.danger { margin-top: 16px; background: #ffe3e3; color: #c92a2a; }
 .task .bar-mini em { display: block; height: 100%; border-radius: 99px; background: #f08c00; transition: width .2s; }
 .task.done .bar-mini em { background: #40c057; }
 .task .reward { font-size: 13px; font-weight: 600; padding-right: 4px; }
+.postcard { background: #fffaf0; border: 1px dashed #e0c9a6; border-radius: 14px; padding: 10px 12px; margin: 8px 0; }
+.postcard p { margin: 6px 0 0; }
+.family .bar-mini { margin: 4px 0 2px; }
 .preview-slot { display: flex; justify-content: center; margin: -4px 0 4px; }
 .preview-3d { width: 168px; height: 168px; border-radius: 20px; background: radial-gradient(circle at 50% 40%, #fff9ef, #f1e4d2); }
 .rename { display: flex; gap: 6px; margin: 4px 0 10px; }
@@ -160,6 +163,8 @@ button.wide { width: 100%; padding: 12px; }
 .sims-blur i:nth-child(3) { animation-delay: .7s; margin-left: 22px; }
 .sims-blur i:nth-child(4) { animation-delay: 1.05s; margin-left: -12px; font-size: 20px; }
 .sims-blur i:nth-child(5) { animation-delay: 1.4s; margin-left: 30px; font-size: 22px; }
+.sims-blur.farewell { left: 50%; top: 45%; width: 260px; height: 260px; z-index: 60; }
+.sims-blur.farewell i { font-size: 34px; }
 @keyframes heart-up {
   0% { transform: translate(-50%, 0) scale(.5); opacity: 0; }
   20% { opacity: 1; }

@@ -98,6 +98,10 @@ export const ACHIEVEMENTS: Record<string, AchievementDef> = {
     icon: '🩺', name: 'Відповідальний господар', desc: 'Стерилізувати тваринку чи котика у ветеринара', reward: 40,
     progress: (s) => ({ value: s.pets.some((p) => p.fixed) || s.cats.some((c) => c.fixed) ? 1 : 0, target: 1 }),
   }),
+  kind: entry({
+    icon: '🏡', name: 'Добрі руки', desc: 'Знайти тваринці чи котику нову люблячу родину', reward: 40,
+    progress: (s) => ({ value: s.rehomed?.length ? 1 : 0, target: 1 }),
+  }),
   zoo: entry({ icon: '🎪', name: 'Цілий звіринець', desc: 'Мати 5 тваринок', reward: 40, progress: (s) => ({ value: s.pets.length, target: 5 }) }),
   explorer: entry({ icon: '🧭', name: 'Мандрівник', desc: 'Вигулювати тваринок загалом 10 хвилин', reward: 40, progress: (s) => count(s, 'roam', 600, true) }),
   species4: entry({
