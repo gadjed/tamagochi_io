@@ -96,6 +96,36 @@ function hutMesh() {
   return g
 }
 
+/** гніздо: сплетена з гілочок мисочка з м'якою підстилкою — туди несуть і там висиджують яйця */
+function nestMesh() {
+  const g = new THREE.Group()
+  const twig = mat(0x8a6a44, 1)
+  const ring: THREE.Mesh[] = []
+  for (let k = 0; k < 3; k++) {
+    const t = new THREE.Mesh(new THREE.TorusGeometry(0.75 - k * 0.06, 0.14, 8, 22), twig)
+    t.rotation.x = Math.PI / 2
+    t.rotation.z = k * 0.7
+    ring.push(at(t, 0, 0.12 + k * 0.12, 0))
+  }
+  g.add(merged(ring, twig))
+  const soft = new THREE.Mesh(new THREE.CircleGeometry(0.66, 20), mat(0xe9dcc2, 1))
+  soft.rotation.x = -Math.PI / 2
+  g.add(at(soft, 0, 0.1, 0))
+  return g
+}
+
+/** дзеркальце на ніжці з дзвіночком: папужка щебече до «сусіда» */
+function mirrorMesh() {
+  const g = new THREE.Group()
+  g.add(at(cyl(0xadb5bd, 0.05, 0.05, 1.2), 0, 0.6, 0))
+  const frame = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.06, 8, 24), mat(0xf783ac, 0.5))
+  g.add(at(frame, 0, 1.45, 0))
+  const glass = new THREE.Mesh(new THREE.CircleGeometry(0.4, 24), new THREE.MeshStandardMaterial({ color: 0xcfe6f7, metalness: 0.25, roughness: 0.12, emissive: 0x3a5a78, emissiveIntensity: 0.35 }))
+  g.add(at(glass, 0, 1.45, 0.01))
+  g.add(at(ball(0xfcc419, 0.12), 0, 0.92, 0.12))
+  return g
+}
+
 /** гамак-люлька для свинок: тканина низько між чотирма стійками — свинка застрибує в неї і лежить у провисанні */
 function hammockMesh() {
   const g = new THREE.Group()
@@ -334,6 +364,9 @@ export class Equipment {
     for (const id of each('bed')) put(id, bedMesh())
     for (const id of each('hut')) put(id, hutMesh())
     for (const id of each('hammock')) put(id, hammockMesh())
+    // у гніздо залазять — не перешкода
+    if (has('nest')) put('nest', nestMesh())
+    if (has('mirror')) put('mirror', mirrorMesh())
   }
 
   update(s: Cage) {

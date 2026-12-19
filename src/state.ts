@@ -87,6 +87,23 @@ export interface Cage {
   hay: number
   /** корм у мисці 0…100: насипають кліком корму по мисці, тваринки їдять самі */
   food?: number
+  /** пташина клітка: висока, з жердинками; живуть лише птахи */
+  bird?: boolean
+  /** яйця, які знесли птахи (у гнізді або на дні) */
+  eggs?: Egg[]
+}
+
+/** яйце: гріють, сидячи на ньому; зігріли досить — вилуплюється пташеня */
+export interface Egg {
+  id: number
+  /** мама й тато */
+  mom: number
+  dad: number
+  /** скільки секунд уже гріли */
+  warm: number
+  /** де лежить (у гнізді — біля нього) */
+  x: number
+  z: number
 }
 
 /** домашній котик: живе на волі, має свої миски */
@@ -229,8 +246,9 @@ export function newGame(
     room: makeRoom(),
     scoop: { poops: 0, food: [] },
   }
-  // хом'якам і шиншилам одразу — багатоповерхова клітка з драбинками
-  const cage = makeCage(s, 0, 0, 0, SPECIES[species].climber ? 1 : 0)
+  // хом'якам і шиншилам одразу — багатоповерхова клітка з драбинками; папужкам — пташина
+  const cage = makeCage(s, 0, 0, 0, SPECIES[species].climber && !SPECIES[species].bird ? 1 : 0)
+  if (SPECIES[species].bird) cage.bird = true
   s.cages.push(cage)
   const pet = makePet(s, species, name, rnd, { look, sex, cage: cage.id })
   s.pets.push(pet)
@@ -379,6 +397,8 @@ export const petsIn = (s: Save, cageId: number) => s.pets.filter((p) => p.cage =
 
 /** чому тваринці не можна жити в цій клітці, або null */
 export function cageBlocker(s: Save, p: { species: Species; id?: number }, c: Cage): string | null {
+  if (SPECIES[p.species].bird && !c.bird) return `${SPECIES[p.species].name}: потрібна висока пташина клітка з жердинками`
+  if (!SPECIES[p.species].bird && c.bird) return `Пташина клітка — лише для птахів`
   const other = s.pets.find((o) => o.cage === c.id && o.id !== p.id && o.species !== p.species)
   if (other) return `Тут живуть ${SPECIES[other.species].many}. Різним видам не можна в одну клітку`
   if (c.tiers && !SPECIES[p.species].climber) {

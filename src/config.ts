@@ -1,4 +1,7 @@
-export type Species = 'hamster' | 'guinea' | 'chinchilla' | 'rabbit'
+export type Species = 'hamster' | 'guinea' | 'chinchilla' | 'rabbit' | 'budgie'
+/** звірята з шерстю (не птахи) */
+export type Rodent = Exclude<Species, 'budgie'>
+export const RODENTS: Rodent[] = ['hamster', 'guinea', 'chinchilla', 'rabbit']
 
 export type FoodId =
   | 'pellets' | 'carrot' | 'apple' | 'cucumber' | 'seeds' | 'hay' | 'pepper'
@@ -48,6 +51,8 @@ export function cookResult(a: FoodId, b: FoodId): FoodId {
 
 export type ItemId =
   | 'house' | 'bottle' | 'wheel' | 'hayrack' | 'ball' | 'chew' | 'tunnel' | 'litter' | 'bed' | 'hut' | 'hammock' | 'sand'
+  /** пташине: гніздо (туди несуться яйця), гойдалка, дзеркальце */
+  | 'nest' | 'swing' | 'mirror'
 
 export interface ItemDef {
   name: string
@@ -67,18 +72,21 @@ export interface ItemDef {
 }
 
 export const ITEMS: Record<ItemId, ItemDef> = {
-  chew: { name: 'Гризак', icon: '🪵', price: 40, desc: 'Можна гризти, коли нудно', r: 0.7 },
-  ball: { name: "М'ячик", icon: '⚽', price: 50, desc: 'Можна штовхати по клітці', r: 0.4, fixed: true },
+  chew: { name: 'Гризак', icon: '🪵', price: 40, desc: 'Можна гризти, коли нудно', species: RODENTS, r: 0.7 },
+  ball: { name: "М'ячик", icon: '⚽', price: 50, desc: 'Можна штовхати по клітці', species: RODENTS, r: 0.4, fixed: true },
   bed: { name: 'Лежанка', icon: '🛏️', price: 50, desc: "М'яке місце для сну. Можна поставити на полицю", species: ['hamster', 'chinchilla'], r: 0.8 },
-  house: { name: 'Хатинка', icon: '🏠', price: 60, desc: 'Швидший сон і сховок, коли страшно', r: 1.5, floor: true },
+  house: { name: 'Хатинка', icon: '🏠', price: 60, desc: 'Швидший сон і сховок, коли страшно', species: RODENTS, r: 1.5, floor: true },
   hut: { name: 'Маленька хатка', icon: '🛖', price: 70, desc: 'Затишна схованка для сну. Можна поставити на полицю', species: ['hamster', 'chinchilla'], r: 0.9 },
   bottle: { name: 'Поїлка-пляшечка', icon: '🍼', price: 80, desc: 'Вода витрачається втричі повільніше', r: 0.5, fixed: true },
   hammock: { name: 'Гамак', icon: '🏕️', price: 80, desc: 'Гамак-навіс: свинки обожнюють спати під ним', species: ['guinea'], r: 1.3, floor: true },
-  litter: { name: 'Лоток', icon: '🚽', price: 90, desc: 'Більшість какульок — в одному місці', r: 1.2, floor: true },
+  litter: { name: 'Лоток', icon: '🚽', price: 90, desc: 'Більшість какульок — в одному місці', species: RODENTS, r: 1.2, floor: true },
   hayrack: { name: 'Сінниця', icon: '🌾', price: 100, desc: 'Висить на стінці клітки: травоїдні самі їдять сіно, коли голодні', species: ['guinea', 'rabbit', 'chinchilla'], r: 1.1, floor: true, wall: true },
   wheel: { name: 'Колесо', icon: '🎡', price: 120, desc: 'Бігати в колесі й веселитися', species: ['hamster', 'chinchilla'], r: 1.3, floor: true },
-  tunnel: { name: 'Тунель', icon: '🌈', price: 140, desc: 'Пробіжки крізь тунель', r: 1.6, floor: true },
+  tunnel: { name: 'Тунель', icon: '🌈', price: 140, desc: 'Пробіжки крізь тунель', species: RODENTS, r: 1.6, floor: true },
   sand: { name: 'Миска з піском', icon: '🏖️', price: 60, desc: 'Шиншила сама купається в піску, коли хутро тьмяніє', species: ['chinchilla'], r: 0.8, floor: true },
+  nest: { name: 'Гніздо', icon: '🪺', price: 90, desc: 'Пташки несуть сюди яйця й висиджують їх у теплі', species: ['budgie'], r: 1.0, floor: true },
+  swing: { name: 'Гойдалка', icon: '🎠', price: 70, desc: 'Висить під дахом клітки: папужки обожнюють гойдатися', species: ['budgie'], r: 0.8, fixed: true },
+  mirror: { name: 'Дзеркальце', icon: '🪞', price: 50, desc: 'Папужка щебече до «сусіда» в дзеркалі, коли самотньо', species: ['budgie'], r: 0.6, floor: true },
 }
 
 /** де стоїть предмет: x, z у клітці (чи квартирі), поверх і поворот чвертями оберту (0…3) */
@@ -153,8 +161,11 @@ export interface SpeciesDef {
   room: number
   /** лазить по поверхах — живе в багатоповерховій клітці */
   climber: boolean
-  /** як потрапляє на меблі на вигулі: застрибує на низькі чи видирається по оббивці; без цього — лише по підлозі */
-  perch?: 'jump' | 'climb'
+  /** як потрапляє на меблі на вигулі: застрибує на низькі чи видирається по оббивці; без цього — лише по підлозі.
+   * fly — птах: перелітає між жердинками */
+  perch?: 'jump' | 'climb' | 'fly'
+  /** птах: живе в пташиній клітці, несе яйця замість малюків */
+  bird?: boolean
   /** чим купати: пісок, вода або щітка */
   bath: 'sand' | 'water' | 'brush'
   /** від центру до носа і радіус тіла (для зустрічей і розштовхування) */
@@ -211,7 +222,15 @@ export const SPECIES: Record<Species, SpeciesDef> = {
     speed: 2.9, price: 200, room: 2, climber: false, perch: 'jump', bath: 'brush', reach: 1.35, radius: 0.85, house: 1.45,
     names: { f: 'Зайка', m: 'Вуханчик' },
   },
+  budgie: {
+    name: 'Хвилястий папужка', many: 'папужок', icon: '🦜', blurb: 'Щебече, перелітає з жердинки на жердинку, гойдається. Несе яйця й висиджує пташенят.',
+    speed: 2.0, price: 180, room: 1, climber: true, perch: 'fly', bird: true, bath: 'water', reach: 0.6, radius: 0.45, house: 1,
+    names: { f: 'Кікі', m: 'Кеша' },
+  },
 }
+
+/** птах? */
+export const isBird = (sp: Species) => !!SPECIES[sp].bird
 
 /** чи можна цим видам жити в одній клітці: лише однаковим */
 export const sameKind = (a: Species, b: Species) => a === b
@@ -249,7 +268,7 @@ export const WALL_GAP = 0.35
 export const WALL_HALF = 1.05
 
 export interface Spot { x: number; z: number; lvl?: number; rot?: number }
-export type Spots = Record<'food' | 'water' | 'house' | 'wheel' | 'hayrack' | 'litter' | 'tunnel' | 'chew' | 'bed' | 'hut' | 'hammock' | 'sand', Spot>
+export type Spots = Record<'food' | 'water' | 'house' | 'wheel' | 'hayrack' | 'litter' | 'tunnel' | 'chew' | 'bed' | 'hut' | 'hammock' | 'sand' | 'nest' | 'mirror', Spot>
 
 /** місця обладнання прив'язані до стінок, тож у ширшій клітці воно розходиться */
 export function spots(d: Dims): Spots {
@@ -268,6 +287,9 @@ export function spots(d: Dims): Spots {
     hut: { x: -0.6, z: D - 1.4 },
     hammock: { x: -W + 2.4, z: -D + 1.6 },
     sand: { x: W - 2.2, z: 0.4 },
+    // пташине: гніздо в кутку, дзеркальце — біля задньої стінки
+    nest: { x: W - 1.6, z: -D + 1.4 },
+    mirror: { x: -0.4, z: -D + 0.9 },
   }
 }
 
@@ -295,7 +317,11 @@ export const PREGNANCY: Record<Species, { dur: number; litter: [number, number] 
   guinea: { dur: 720, litter: [1, 3] },
   chinchilla: { dur: 840, litter: [1, 2] },
   rabbit: { dur: 600, litter: [2, 4] },
+  // у птахів «вагітність» — до кладки; litter — скільки яєць
+  budgie: { dur: 360, litter: [3, 5] },
 }
+/** скільки секунд висиджувати яйце, поки вилупиться пташеня (лише поки гріють) */
+export const EGG_WARM = 540
 /** відпочинок мами після пологів, перш ніж знову можна */
 export const REST_AFTER_BIRTH = 600
 

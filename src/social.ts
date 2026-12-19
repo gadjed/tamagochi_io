@@ -1,9 +1,9 @@
 // Стосунки між тваринками, зустрічі, вагітність, народження. Чиста логіка
-import { BABY_NAMES, CAPACITY, MAX_PETS, PREGNANCY, REST_AFTER_BIRTH, SPECIES } from './config'
+import { ADULT_AGE, BABY_NAMES, CAPACITY, EGG_WARM, isBird, MAX_PETS, PREGNANCY, REST_AFTER_BIRTH, SPECIES } from './config'
 import { jitter, rollLook, type Hair, type Look } from './look'
 import { fedLitter, fertility, homeBlock, litterFit } from './breeding'
-import { clamp, crowding, isAdult, isSick, room } from './sim'
-import { makePet, type Pet, type Save, type Sex, type Traits } from './state'
+import { clamp, crowding, isAdult, isSick, NEWBORN, room } from './sim'
+import { makePet, type Cage, type Egg, type Pet, type Save, type Sex, type Traits } from './state'
 
 export const relKey = (a: number, b: number) => (a < b ? `${a}-${b}` : `${b}-${a}`)
 
@@ -206,6 +206,86 @@ function babyName(s: Save, sex: Sex, rnd: () => number) {
   return `${BABY_NAMES[sex][Math.floor(rnd() * BABY_NAMES[sex].length)]} ${s.nextId}`
 }
 
+/** скільки малюків (чи яєць): залежить від місця в клітці й ситості мами; але хоч один є завжди */
+function broodSize(s: Save, mom: Pet, rnd: () => number) {
+  const [lo, hi] = PREGNANCY[mom.species].litter
+  const cage = s.cages.find((c) => c.id === mom.cage)
+  const used = s.pets.filter((p) => p.cage === mom.cage && !p.roam).reduce((n, p) => n + room(p), 0)
+  const cap = cage ? CAPACITY[cage.size] : used
+  const rolled = lo + Math.floor(rnd() * (hi - lo + 1))
+  return fedLitter(litterFit(rolled, used, cap, SPECIES[mom.species].room * 0.5), mom.stats.satiety)
+}
+
+/** малюк від мами й тата: успадковує вигляд і характер */
+function makeBaby(s: Save, mom: Pet | undefined, momLook: Look, dad: Pet | undefined, dadLook: Look, dadTraits: Traits,
+  dadId: number, cage: number, age: number, rnd: () => number) {
+  const sp = mom?.species ?? dad!.species
+  const sex: Sex = rnd() < 0.5 ? 'f' : 'm'
+  const baby = makePet(s, sp, babyName(s, sex, rnd), rnd, {
+    sex,
+    age,
+    cage,
+    look: inheritLook(momLook, dadLook, sp, rnd),
+    traits: inheritTraits(mom?.traits ?? dadTraits, dadTraits, rnd),
+  })
+  baby.parents = [mom?.id ?? -1, dadId]
+  // мамі вони довіряють, людині — ще ні
+  baby.stats.trust = clamp(Math.round(((mom?.stats.trust ?? 30) + (dad?.stats.trust ?? 30)) / 4), 10, 40)
+  baby.stats.satiety = 70
+  baby.stats.energy = 70
+  s.pets.push(baby)
+  if (mom) s.relations[relKey(mom.id, baby.id)] = 70
+  return baby
+}
+
+/** птаха несе яйця: лягають кладкою біля (x, z) — у гнізді чи там, де вона сидить. Повертає кладку */
+export function layEggs(s: Save, mom: Pet, x: number, z: number, rnd: () => number = Math.random): Egg[] {
+  const preg = mom.pregnancy
+  const cage = s.cages.find((c) => c.id === mom.cage)
+  if (!preg || !cage) return []
+  const n = broodSize(s, mom, rnd)
+  cage.eggs ??= []
+  const laid: Egg[] = []
+  const at0 = cage.eggs.length
+  for (let i = 0; i < n; i++) {
+    // кружечком, щільно — щоб уміщалися під мамою
+    const a = ((at0 + i) / 5) * Math.PI * 2 + 0.4, r = n === 1 && !at0 ? 0 : 0.26
+    const egg: Egg = { id: s.nextId++, mom: mom.id, dad: preg.father, warm: 0, x: x + Math.cos(a) * r, z: z + Math.sin(a) * r }
+    cage.eggs.push(egg)
+    laid.push(egg)
+  }
+  mom.pregnancy = null
+  mom.rest = REST_AFTER_BIRTH
+  return laid
+}
+
+/** зігріті яйця: на скільки секунд гріє кожне — warm; повертає ті, що вже готові вилупитися */
+export function warmEggs(cage: Cage, warm: number): Egg[] {
+  const ready: Egg[] = []
+  for (const e of cage.eggs ?? []) {
+    e.warm += warm
+    if (e.warm >= EGG_WARM) ready.push(e)
+  }
+  return ready
+}
+
+/** з яйця вилуплюється пташеня — одразу на етапі після «малюка» (молока птахам не треба) */
+export function hatch(s: Save, cage: Cage, egg: Egg, rnd: () => number = Math.random): Pet | null {
+  cage.eggs = (cage.eggs ?? []).filter((e) => e !== egg)
+  const mom = s.pets.find((p) => p.id === egg.mom)
+  const dad = s.pets.find((p) => p.id === egg.dad)
+  const parent = mom ?? dad
+  if (!parent) return null
+  const momLook = mom?.look ?? rollLook(parent.species, rnd)
+  const dadLook = dad?.look ?? rollLook(parent.species, rnd)
+  const baby = makeBaby(s, mom, momLook, dad, dadLook, dad?.traits ?? parent.traits, egg.dad, cage.id, NEWBORN * ADULT_AGE, rnd)
+  // пташенята з однієї кладки — рідні
+  for (const p of s.pets) {
+    if (p !== baby && p.parents?.[0] === egg.mom && p.parents?.[1] === egg.dad && p.cage === cage.id) s.relations[relKey(p.id, baby.id)] ??= 50
+  }
+  return baby
+}
+
 export const dueNow = (p: Pet) => !!p.pregnancy && p.pregnancy.t >= p.pregnancy.dur
 
 /** пологи: малюки з'являються в клітці мами. Повертає новонароджених */
@@ -215,32 +295,12 @@ export function giveBirth(s: Save, mom: Pet, rnd: () => number = Math.random): P
   const dad = s.pets.find((p) => p.id === preg.father)
   const dadLook = dad?.look ?? rollLook(mom.species, rnd)
   const dadTraits = dad?.traits ?? mom.traits
-  const [lo, hi] = PREGNANCY[mom.species].litter
+  // птахи не народжують, а несуть яйця: див. layEggs
+  if (isBird(mom.species)) return []
   // скільки народиться — залежить від місця в клітці й ситості мами; але вагітність не зникає: хоч один малюк є завжди
-  const cage = s.cages.find((c) => c.id === mom.cage)
-  const used = s.pets.filter((p) => p.cage === mom.cage && !p.roam).reduce((n, p) => n + room(p), 0)
-  const cap = cage ? CAPACITY[cage.size] : used
-  const rolled = lo + Math.floor(rnd() * (hi - lo + 1))
-  const n = fedLitter(litterFit(rolled, used, cap, SPECIES[mom.species].room * 0.5), mom.stats.satiety)
+  const n = broodSize(s, mom, rnd)
   const babies: Pet[] = []
-  for (let i = 0; i < n; i++) {
-    const sex: Sex = rnd() < 0.5 ? 'f' : 'm'
-    const baby = makePet(s, mom.species, babyName(s, sex, rnd), rnd, {
-      sex,
-      age: 0,
-      cage: mom.cage,
-      look: inheritLook(mom.look, dadLook, mom.species, rnd),
-      traits: inheritTraits(mom.traits, dadTraits, rnd),
-    })
-    baby.parents = [mom.id, preg.father]
-    // мамі вони довіряють, людині — ще ні
-    baby.stats.trust = clamp(Math.round((mom.stats.trust + (dad?.stats.trust ?? 30)) / 4), 10, 40)
-    baby.stats.satiety = 70
-    baby.stats.energy = 70
-    s.pets.push(baby)
-    babies.push(baby)
-    s.relations[relKey(mom.id, baby.id)] = 70
-  }
+  for (let i = 0; i < n; i++) babies.push(makeBaby(s, mom, mom.look, dad, dadLook, dadTraits, preg.father, mom.cage, 0, rnd))
   for (let i = 0; i < babies.length; i++) {
     for (let j = i + 1; j < babies.length; j++) s.relations[relKey(babies[i].id, babies[j].id)] = 50
   }

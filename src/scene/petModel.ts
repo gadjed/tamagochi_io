@@ -1,12 +1,12 @@
 import * as THREE from 'three'
-import type { Species } from '../config'
+import type { Rodent, Species } from '../config'
 import type { Look } from '../look'
 import { EMOTIONS, type Emotion } from '../sim'
 import { blob, colorize, furry, shape, type Bump } from './fur'
 import { makePainter } from './petPaint'
 import { at, ball, cyl, mat } from './prims'
 
-type AnimState = {
+export type AnimState = {
   /** у повітрі (падає) */
   air?: boolean
   /** ступінь перекидання на спинку після падіння, 0…1 */
@@ -50,7 +50,7 @@ interface BodyDef {
   scale: number; hit: number; bubbleY: number
 }
 
-const BODY: Record<Species, BodyDef> = {
+const BODY: Record<Rodent, BodyDef> = {
   hamster: {
     len: 0.66, rx: 0.5, ry: 0.45, cy: 0.55,
     bodyBumps: [
@@ -140,11 +140,11 @@ const BODY: Record<Species, BodyDef> = {
 }
 
 /** стани, про які варто сказати гравцеві значком над головою */
-const ALERT = new Set<Emotion>(['milk', 'yuck', 'annoyed', 'sick', 'scared', 'thirsty', 'hungry', 'tired', 'bored', 'cramped', 'stranger', 'homesick'])
+export const ALERT = new Set<Emotion>(['milk', 'yuck', 'annoyed', 'sick', 'scared', 'thirsty', 'hungry', 'tired', 'bored', 'cramped', 'stranger', 'homesick'])
 /** гарні стани — значок лише на мить, коли настрій щойно покращився */
-const GOOD = new Set<Emotion>(['happy', 'loved', 'calm', 'curious'])
+export const GOOD = new Set<Emotion>(['happy', 'loved', 'calm', 'curious'])
 /** дії, після яких тваринка показує, як їй добре */
-const DEEDS = new Set(['eat', 'eatHand', 'chew', 'hay', 'drink', 'petted', 'ball', 'wheel', 'bath', 'stand', 'spin', 'jump', 'cuddle', 'held', 'tunnel'])
+export const DEEDS = new Set(['eat', 'eatHand', 'chew', 'hay', 'drink', 'petted', 'ball', 'wheel', 'bath', 'stand', 'spin', 'jump', 'cuddle', 'held', 'tunnel'])
 
 export class PetModel {
   root = new THREE.Group()
@@ -173,7 +173,7 @@ export class PetModel {
   hitbox: THREE.Mesh
 
   constructor(species: Species, look: Look) {
-    const P = BODY[species]
+    const P = BODY[species as Rodent]
     const L = look
     const { paint, skinFor } = makePainter(L, species)
     const tmp = new THREE.Vector3()
@@ -542,22 +542,7 @@ export class PetModel {
   private setBubble(icon: string) {
     if (icon === this.bubbleIcon) return
     this.bubbleIcon = icon
-    const c = document.createElement('canvas')
-    c.width = c.height = 128
-    const g = c.getContext('2d')!
-    g.fillStyle = 'rgba(255,255,255,0.92)'
-    g.beginPath()
-    g.arc(64, 64, 60, 0, Math.PI * 2)
-    g.fill()
-    g.font = '76px system-ui'
-    g.textAlign = 'center'
-    g.textBaseline = 'middle'
-    g.fillText(icon, 64, 70)
-    const m = this.bubble.material
-    m.map?.dispose()
-    m.map = new THREE.CanvasTexture(c)
-    m.map.colorSpace = THREE.SRGBColorSpace
-    m.needsUpdate = true
+    paintBubble(this.bubble, icon)
   }
 
   animate(dt: number, st: AnimState) {
@@ -904,4 +889,26 @@ function starTexture() {
   starTex = new THREE.CanvasTexture(c)
   starTex.colorSpace = THREE.SRGBColorSpace
   return starTex
+}
+
+/** значок над тваринкою: емодзі в білому кружечку */
+export function paintBubble(bubble: THREE.Sprite, icon: string) {
+  {
+    const c = document.createElement('canvas')
+    c.width = c.height = 128
+    const g = c.getContext('2d')!
+    g.fillStyle = 'rgba(255,255,255,0.92)'
+    g.beginPath()
+    g.arc(64, 64, 60, 0, Math.PI * 2)
+    g.fill()
+    g.font = '76px system-ui'
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    g.fillText(icon, 64, 70)
+    const m = bubble.material
+    m.map?.dispose()
+    m.map = new THREE.CanvasTexture(c)
+    m.map.colorSpace = THREE.SRGBColorSpace
+    m.needsUpdate = true
+  }
 }

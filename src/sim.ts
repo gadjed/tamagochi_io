@@ -1,4 +1,4 @@
-import { ADULT_AGE, CAPACITY, cageDims, FOODS, interests, PREGNANCY, SPECIES, type FoodId } from './config'
+import { ADULT_AGE, CAPACITY, cageDims, EGG_WARM, FOODS, interests, PREGNANCY, SPECIES, type FoodId } from './config'
 import type { Cage, Pet, Save, TrickId } from './state'
 import { isNewbornCat } from './cats'
 
@@ -155,6 +155,10 @@ export function applyOffline(s: Save, elapsedSec: number, rnd: () => number = Ma
     left -= dt
     for (const c of s.cages) {
       tickCage(c, dt)
+      // яйця гріють і без нас (повільніше), але вилуплюються — лише при гравцеві
+      if (c.eggs?.length && s.pets.some((p) => p.cage === c.id && c.eggs!.some((e) => e.mom === p.id || e.dad === p.id))) {
+        for (const e of c.eggs) e.warm = Math.max(e.warm, Math.min(EGG_WARM - 5, e.warm + dt * 0.5))
+      }
       const crowd = stress(s, c)
       const d = cageDims(c.size)
       for (const p of s.pets) {

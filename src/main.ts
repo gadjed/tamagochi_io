@@ -4,7 +4,7 @@ import { digHole, levelHeaps } from './heaps'
 import { Brain, separatePair, zoneOf, inRect, type Env, type FoodDrop, type HandInfo } from './brain'
 import { CatBrain, type CatEvent } from './cat'
 import {
-  baseOf, BUILTINS, CAGE_PRICE, EXPAND_PRICE, FOODS, isBuiltin, isMulti, ITEMS, MAX_CAGES, placeDef, SLOT_STEP, SPECIES, TIER_PRICE,
+  baseOf, BUILTINS, CAGE_PRICE, EXPAND_PRICE, FOODS, isBird, isBuiltin, isMulti, ITEMS, MAX_CAGES, placeDef, SLOT_STEP, SPECIES, TIER_PRICE,
   type FoodId, type PlaceId, type Placement, type Species,
 } from './config'
 import { autoPlace, copyLimit, freeCopy, moveItem, placeBlocker, resolve, snapWall } from './layout'
@@ -21,14 +21,14 @@ import { CageView } from './scene/cageView'
 import { CatModel } from './scene/catModel'
 import { Hand } from './scene/hand'
 import { ballMesh, foodMesh, poopMesh, tubMesh } from './scene/items'
-import { PetModel } from './scene/petModel'
+import { makeCreature, type Creature } from './scene/creature'
 import { World } from './scene/world'
 import {
   applyOffline, attemptTrick, clamp, eat, growth, homesick, isAdult, isSick, mixed, mood, overcrowd, pregnancyProgress,
   OFFLINE_CAP_SEC, OFFLINE_SCALE, stress, tickCage, tickNeeds, trickBlocker,
 } from './sim'
 import { cardText, dueCards, sendOff } from './rehome'
-import { conceive, crowdDrift, dueNow, giveBirth, homeBlocker, meet, relKey, type Meeting } from './social'
+import { conceive, crowdDrift, dueNow, giveBirth, hatch, homeBlocker, layEggs, meet, relKey, warmEggs, type Meeting } from './social'
 import { sound, type Voice } from './sound'
 import {
   cageBlocker, cageById, canPay, load, makeCage, makePet, makeRoom, migrate, newGame, pay, persist, SCOOP_CAP, scoopLoad, wipe,
@@ -109,7 +109,7 @@ if (!q.has('gallery') && !q.has('quick')) watchServerVersion()
 
 /** тваринка крупним планом у порожній клітці, поки гравець обирає вигляд */
 function startPreview() {
-  let pet: PetModel | null = null
+  let pet: Creature | null = null
   let alive = true
   let t = 0
   let last = performance.now()
@@ -139,7 +139,7 @@ function startPreview() {
   return {
     show(species: Species, look: Look) {
       drop()
-      pet = new PetModel(species, look)
+      pet = makeCreature(species, look)
       pet.root.position.set(0, 0, 1.2)
       stage.inner.add(pet.root)
     },
@@ -170,7 +170,7 @@ interface CageEnt {
 interface PetEnt {
   pet: Pet
   brain: Brain
-  model: PetModel
+  model: Creature
   tub: THREE.Object3D
   ce: CageEnt
   lastKind: string
@@ -289,18 +289,20 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       sound.play('happy')
       save()
     },
-    buyCage(style, table, tiers) {
+    buyCage(style, table, kind) {
+      const tiers = kind === 'bird' ? 0 : kind
       if (s.cages.length >= MAX_CAGES || !canPay(s, CAGE_PRICE)) return
       const used = new Set(s.cages.map((c) => c.slot))
       let slot = 0
       while (used.has(slot)) slot++
       pay(s, CAGE_PRICE)
       const c = makeCage(s, slot, style, table, tiers)
+      if (kind === 'bird') c.bird = true
       s.cages.push(c)
       const ce = addCage(c)
       world.flyTo(viewOf(ce).centerX)
       ui.focusCage = c.id
-      ui.toast(`🪑 Новий стіл і ${tiers ? 'багатоповерхова' : 'одноповерхова'} клітка №${slot + 1}!`)
+      ui.toast(`🪑 Новий стіл і ${kind === 'bird' ? 'пташина' : tiers ? 'багатоповерхова' : 'одноповерхова'} клітка №${slot + 1}!`)
       save()
     },
     expand(id) {
@@ -475,7 +477,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     const home = cages.get(p.cage) ?? cages.values().next().value!
     p.cage = home.cage.id
     const ce = p.roam ? room : home
-    const model = new PetModel(p.species, p.look)
+    const model = makeCreature(p.species, p.look, p.sex)
     model.dropFineShadows()
     const tub = tubMesh(p.species)
     ce.view.inner.add(model.root, tub)
@@ -1464,10 +1466,45 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     }
   }
 
+  /** пташина клітка: гойдалка, яйця, вилуплення */
+  function birdCage(ce: CageEnt, v: CageView, dt: number) {
+    const here = [...pets.values()].filter((pe) => pe.ce === ce)
+    v.tickSwing(dt, here.some((pe) => pe.brain.act.kind === 'swing' && pe.brain.act.phase === 'do'))
+    const c = ce.cage
+    if (c.eggs?.length && here.some((pe) => pe.brain.brooding)) {
+      for (const egg of warmEggs(c, dt)) {
+        const baby = hatch(s, c, egg)
+        if (!baby) continue
+        const be = addPet(baby, { x: egg.x, z: egg.z })
+        be.brain.lvl = 0
+        be.brain.clampIn()
+        sound.voice(baby.species, 'baby', 0.8 * loudness(ce, egg.x, egg.z))
+        ui.toast(`🐣 Вилупилося пташеня: ${baby.name}!`)
+        ui.renderPets(true)
+        announce(checkAchievements(s))
+        save()
+      }
+    }
+    v.syncEggs(c.eggs, t)
+  }
+
   function births() {
     for (const pe of [...pets.values()]) {
       if (!dueNow(pe.pet) || pe.brain.act.kind === 'held') continue
       const mom = pe.pet
+      if (isBird(mom.species)) {
+        // птаха спершу сідає в гніздо, а тоді несеться
+        if (mom.roam) continue
+        if (!pe.brain.brooding) {
+          if (pe.brain.act.kind !== 'brood') pe.brain.brood(40)
+          continue
+        }
+        const eggs = layEggs(s, mom, pe.brain.x, pe.brain.z)
+        sound.play('birth', 0, Math.max(0.5, loudness(pe.ce, pe.brain.x, pe.brain.z)))
+        ui.toast(`🥚 ${mom.name} знесла ${eggs.length} ${eggs.length === 1 ? 'яйце' : eggs.length < 5 ? 'яйця' : 'яєць'}! Тепер їх треба висидіти`)
+        save()
+        continue
+      }
       const babies = giveBirth(s, mom)
       babies.forEach((b, i) => {
         if (mom.roam) b.roam = true
@@ -1603,6 +1640,9 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       if (pe.brain.speed > 2 && Math.random() < 0.01) say('run', 4)
       return
     }
+    // папужка щебече: сам собі, до дзеркальця, на гойдалці
+    if (kind === 'sing' || kind === 'mirror') say('talk', 1.1)
+    if (kind === 'swing') say('talk', 4)
     if (kind === 'eat' || kind === 'eatHand' || kind === 'chew' || kind === 'bowl') say('eat', 2.6, () => sound.play('crunch', 0.55, vol))
     if (kind === 'hay') say('hay', 3, () => sound.play('crunch', 0.55, vol))
     if (kind === 'gnaw') say('gnaw', 3, () => sound.play('crunch', 0.3, vol))
@@ -1881,6 +1921,8 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       updateBall(ce, dt)
       viewOf(ce).eq.update(ce.cage)
       viewOf(ce).setDirt(ce.cage.dirt)
+      const v = viewOf(ce)
+      if (v instanceof CageView && ce.cage.bird) birdCage(ce, v, dt)
     }
     placeLabels()
 

@@ -1,5 +1,5 @@
 import {
-  CAGE_PRICE, CAGE_STYLES, CAPACITY, cookResult, EXPAND_PRICE, FOODS, INGREDIENTS, itemFits, itemInShop, ITEMS,
+  CAGE_PRICE, CAGE_STYLES, CAPACITY, cookResult, EXPAND_PRICE, FOODS, INGREDIENTS, isBird, itemFits, itemInShop, ITEMS,
   isMulti, MAX_CAGES, MAX_PETS, RECIPES, shopSections, SPECIES, TABLE_STYLES, TIER_PRICE,
   type FoodId, type ItemId, type OwnedId, type ShopFilter, type Species,
 } from './config'
@@ -74,7 +74,7 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`
 
 export const sexIcon = (s: Sex) => (s === 'f' ? '♀' : '♂')
-export const petIcon = (p: Pet) => (isAdult(p) ? SPECIES[p.species].icon : '🍼')
+export const petIcon = (p: Pet) => (isAdult(p) ? SPECIES[p.species].icon : isBird(p.species) ? '🐣' : '🍼')
 
 const BATH_HINT = {
   sand: 'Затисни і три тваринку — піщана ванна (водою їх мити не можна)',
@@ -208,7 +208,8 @@ export interface UIHooks {
   goal(e: GoalEvent): void
   select(id: number): void
   adopt(species: Species, sex: Sex, look: Look, name: string): void
-  buyCage(style: number, table: number, tiers: number): void
+  /** kind: число поверхів (0 чи 1) або 'bird' — висока пташина клітка з жердинками */
+  buyCage(style: number, table: number, kind: number | 'bird'): void
   expand(cageId: number): void
   addTiers(cageId: number): void
   movePet(petId: number, cageId: number): void
@@ -390,7 +391,7 @@ export class UI {
         this.render()
       }
       if (d.expand !== undefined) { this.h.expand(this.focusCage); this.render() }
-      if (d.buyCage !== undefined) { this.h.buyCage(Math.floor(Math.random() * CAGE_STYLES.length), Math.floor(Math.random() * TABLE_STYLES.length), Number(d.buyCage)); this.close() }
+      if (d.buyCage !== undefined) { this.h.buyCage(Math.floor(Math.random() * CAGE_STYLES.length), Math.floor(Math.random() * TABLE_STYLES.length), d.buyCage === 'bird' ? 'bird' : Number(d.buyCage)); this.close() }
       if (d.tiers !== undefined) { this.h.addTiers(this.focusCage); this.render() }
       if (d.home !== undefined) { this.h.goHome(this.s.selected); this.render() }
       if (d.adopt) this.startAdopt(d.adopt as Species)
@@ -559,8 +560,10 @@ export class UI {
       el.style.background = '#f783ac'
     }
     $('#age-line').textContent = isAdult(p)
-      ? `${p.sex === 'f' ? 'Доросла' : 'Дорослий'}${p.pregnancy ? ' · чекає малюків' : ''}`
-      : isNewborn(p)
+      ? `${p.sex === 'f' ? 'Доросла' : 'Дорослий'}${p.pregnancy ? (isBird(p.species) ? ' · скоро знесе яйця' : ' · чекає малюків') : ''}`
+      : isBird(p.species)
+        ? `🐣 Пташеня · підросло на ${Math.round(growth(p) * 100)}%`
+        : isNewborn(p)
         ? `🍼 Малюк · п'є мамине молоко · підріс на ${Math.round(growth(p) * 100)}%`
         : `Підліток · їсть корм · підріс на ${Math.round(growth(p) * 100)}%`
     $('#coins').textContent = this.s.settings?.free ? '🪙 ∞' : `🪙 ${Math.floor(this.s.coins)}`
@@ -1075,18 +1078,22 @@ export class UI {
           <button data-expand ${!next || !canPay(s, next) ? 'disabled' : ''}>${next ? `🪙 ${next}` : 'Макс.'}</button></div>
         <div class="row-item"><span class="ic">🪜</span>
           <div><b>Поверхи з драбинками в №${c.slot + 1}</b><small>${c.tiers ? 'Уже є'
+            : c.bird ? 'У пташиній клітці замість поверхів — жердинки'
             : climbersOnly ? "Дві полиці й драбинки — для хом'яків і шиншил"
             : 'Свинкам і кроликам поверхи небезпечні'}</small></div>
-          <button data-tiers ${c.tiers || !climbersOnly || !canPay(s, TIER_PRICE) ? 'disabled' : ''}>${c.tiers ? 'Є' : `🪙 ${TIER_PRICE}`}</button></div>
+          <button data-tiers ${c.tiers || c.bird || !climbersOnly || !canPay(s, TIER_PRICE) ? 'disabled' : ''}>${c.tiers ? 'Є' : `🪙 ${TIER_PRICE}`}</button></div>
         <div class="row-item"><span class="ic">🏢</span>
           <div><b>Нова багатоповерхова клітка</b><small>${cagesFull ? 'Більше столів у вітальні не вміститься' : "Для хом'яків і шиншил: полиці й драбинки"}</small></div>
           <button data-buy-cage="1" ${cagesFull || !canPay(s, CAGE_PRICE) ? 'disabled' : ''}>🪙 ${CAGE_PRICE}</button></div>
         <div class="row-item"><span class="ic">🏠</span>
           <div><b>Нова одноповерхова клітка</b><small>${cagesFull ? 'Більше столів у вітальні не вміститься' : 'Для свинок і кроликів, або щоб розселити тих, хто не ладнає'}</small></div>
           <button data-buy-cage="0" ${cagesFull || !canPay(s, CAGE_PRICE) ? 'disabled' : ''}>🪙 ${CAGE_PRICE}</button></div>
+        <div class="row-item"><span class="ic">🦜</span>
+          <div><b>Нова пташина клітка</b><small>${cagesFull ? 'Більше столів у вітальні не вміститься' : 'Висока, з жердинками й ґратками на даху — для папужок'}</small></div>
+          <button data-buy-cage="bird" ${cagesFull || !canPay(s, CAGE_PRICE) ? 'disabled' : ''}>🪙 ${CAGE_PRICE}</button></div>
       </div>` : ''}
       ${sec.equip ? `<h3>Обладнання для клітки №${c.slot + 1}</h3>
-      <div class="list">${items.map((id) => {
+      <div class="list">${items.filter((id) => !ITEMS[id].species || ITEMS[id].species!.some((sp) => isBird(sp) === !!c.bird)).map((id) => {
         const it = ITEMS[id], n = countOf(c, id), lim = isMulti(id) ? copyLimit(c) : 1
         const own = n >= lim
         const many = isMulti(id)

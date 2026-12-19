@@ -6,11 +6,11 @@ import { HOLE_MAX, type Heap } from '../heaps'
 /** радіус нори в підлозі (м) і найглибше продавлювання — корпус лежить нижче */
 const HOLE_SIGMA = 0.35
 const HOLE_DEPTH_MAX = HOLE_MAX
-import { CAGE_STYLES, cageDims, SLOT_STEP, spots, TABLE_STYLES, TIER_Y, type Dims, type PlaceId, type Placement, type Spots } from '../config'
+import { CAGE_STYLES, cageDims, EGG_WARM, SLOT_STEP, spots, TABLE_STYLES, TIER_Y, type Dims, type PlaceId, type Placement, type Spots } from '../config'
 import { resolve, type Area } from '../layout'
-import type { Cage } from '../state'
+import type { Cage, Egg } from '../state'
 import { Equipment } from './items'
-import { at, box, cyl, mat } from './prims'
+import { at, box, cyl, mat, merged } from './prims'
 import { FLOOR_Y } from './apartment'
 
 export class CageView implements Place {
@@ -39,25 +39,30 @@ export class CageView implements Place {
   private bedding = mat(0xecd9a8, 1)
   private size = -1
   private tiers = -1
+  private shape = ''
 
   constructor(public cage: Cage, houseScale = 1) {
     this.houseScale = houseScale
     this.root.position.set(cage.slot * SLOT_STEP, 0, 0)
-    this.root.add(this.shell, this.eq.root, this.poops, this.inner)
+    this.root.add(this.shell, this.eq.root, this.poops, this.inner, this.eggs)
     this.sync()
   }
 
   /** перебудувати, якщо клітку розширили або купили обладнання */
   sync() {
-    if (this.cage.size !== this.size || this.cage.tiers !== this.tiers) {
+    const shape = `${!!this.cage.bird}|${this.cage.owned.includes('swing')}`
+    if (this.cage.size !== this.size || this.cage.tiers !== this.tiers || shape !== this.shape) {
       this.size = this.cage.size
       this.tiers = this.cage.tiers
-      this.dims = cageDims(this.size, !!this.tiers)
+      this.shape = shape
+      // пташина — висока, як багатоповерхова
+      this.dims = cageDims(this.size, !!this.tiers || !!this.cage.bird)
       this.baseSpots = spots(this.dims)
       this.layout()
       this.build()
       // каркас клітки нерухомий: локальні матриці рахуємо раз, а не щокадру (світові — однаково за батьком)
       this.shell.traverse((o) => { o.updateMatrix(); o.matrixAutoUpdate = false })
+      this.swing?.traverse((o) => { o.matrixAutoUpdate = true })
       this.shell.matrixAutoUpdate = true
     }
     this.place = resolve(this.area, this.cage)
@@ -93,6 +98,8 @@ export class CageView implements Place {
     const { halfW: W, halfD: D } = this.dims
     this.levels = [{ y: 0, minX: -W + 0.6, maxX: W - 0.6, minZ: -D + 0.5, maxZ: D - 0.5 }]
     this.ramps = []
+    this.perches = []
+    if (this.cage.bird) return this.birdLayout()
     if (!this.tiers) return
     const sw = this.shelfW, front = this.shelfFront
     this.levels.push(
@@ -103,6 +110,45 @@ export class CageView implements Place {
       { lo: { x: W - 1.0, z: D - 0.5, lvl: 0 }, hi: { x: W - 1.0, z: front - 0.3, lvl: 1 } },
       { lo: { x: W - sw + 0.5, z: -D + 0.8, lvl: 1 }, hi: { x: -W + sw - 0.25, z: -D + 0.8, lvl: 2 } },
     )
+  }
+
+  /** жердинки пташиної клітки: кожна — вузький «поверх»; між будь-якими двома (і дном) — переліт */
+  perches: { y: number; x0: number; x1: number; z: number; swing?: boolean }[] = []
+  /** поверх-гойдалка: на ньому птах гойдається */
+  get swingLvl() {
+    const i = this.perches.findIndex((p) => p.swing)
+    return this.cage.bird && i >= 0 ? i + 1 : undefined
+  }
+
+  private birdLayout() {
+    const { halfW: W } = this.dims
+    const P: CageView['perches'] = [
+      { y: 2.3, x0: -W + 0.7, x1: -W * 0.2, z: -0.7 },
+      { y: 3.8, x0: W * 0.2, x1: W - 0.7, z: 0.5 },
+      { y: 5.3, x0: -W * 0.45, x1: W * 0.45, z: -1.4 },
+    ]
+    if (this.size >= 1) P.push({ y: 4.3, x0: -W + 0.7, x1: -W * 0.45, z: 0.9 })
+    if (this.size >= 2) P.push({ y: 2.6, x0: W * 0.5, x1: W - 0.7, z: -1.6 })
+    // гойдалка під дахом
+    if (this.cage.owned.includes('swing')) P.push({ y: 6.4, x0: -0.5, x1: 0.5, z: 0.2, swing: true })
+    this.perches = P
+    for (const p of P) this.levels.push({ y: p.y, minX: p.x0 + 0.15, maxX: p.x1 - 0.15, minZ: p.z - 0.04, maxZ: p.z + 0.04 })
+    const L = this.levels
+    // точка на поверсі i, найближча до (x, z): звідти й злітає
+    const near = (i: number, x: number, z: number) => {
+      const l = L[i]
+      return { x: THREE.MathUtils.clamp(x, l.minX, l.maxX), z: THREE.MathUtils.clamp(z, l.minZ, l.maxZ), lvl: i }
+    }
+    const mid = (l: Level) => ({ x: (l.minX + l.maxX) / 2, z: (l.minZ + l.maxZ) / 2 })
+    for (let a = 0; a < L.length; a++) {
+      for (let b = a + 1; b < L.length; b++) {
+        const ma = mid(L[a]), mb = mid(L[b])
+        const lo = near(a, mb.x, mb.z), hi = near(b, ma.x, ma.z)
+        // нижчий — lo
+        const [x, y] = L[a].y <= L[b].y ? [lo, hi] : [hi, lo]
+        this.ramps.push({ lo: x, hi: y, kind: 'fly' })
+      }
+    }
   }
 
   private get shelfW() {
@@ -191,6 +237,90 @@ export class CageView implements Place {
       )
     }
     if (this.tiers) this.buildTiers(g, trayMat)
+    if (this.cage.bird) this.buildPerches(g, wire)
+  }
+
+  /** яйця кладки: з'являються й зникають за станом клітки; перед вилупленням похитуються */
+  eggs = new THREE.Group()
+  private eggMeshes = new Map<number, THREE.Mesh>()
+  private static eggGeo = new THREE.SphereGeometry(0.13, 14, 10).scale(1, 1.3, 1)
+  private static eggMat = new THREE.MeshStandardMaterial({ color: 0xfbf7ee, roughness: 0.55 })
+  syncEggs(list: Egg[] | undefined, t: number) {
+    const seen = new Set<number>()
+    for (const e of list ?? []) {
+      seen.add(e.id)
+      let m = this.eggMeshes.get(e.id)
+      if (!m) {
+        m = new THREE.Mesh(CageView.eggGeo, CageView.eggMat)
+        m.castShadow = true
+        m.position.set(e.x, 0.15, e.z)
+        m.rotation.z = (e.id % 5 - 2) * 0.35
+        this.eggMeshes.set(e.id, m)
+        this.eggs.add(m)
+      }
+      // вже скоро — яйце хитається, а за мить до вилуплення — тріскається (стрибає)
+      const k = e.warm / EGG_WARM
+      const wob = k > 0.85 ? Math.sin(t * (k > 0.97 ? 22 : 9) + e.id) * (k > 0.97 ? 0.3 : 0.15) * Math.max(0, Math.sin(t * 1.3 + e.id)) : 0
+      m.rotation.x = wob
+      m.position.y = 0.15 + (k > 0.97 ? Math.abs(wob) * 0.1 : 0)
+    }
+    for (const [id, m] of this.eggMeshes) {
+      if (seen.has(id)) continue
+      this.eggs.remove(m)
+      this.eggMeshes.delete(id)
+    }
+  }
+
+  /** гойдалка (якщо є): гойдається сама, а сильніше — коли на ній сидить пташка */
+  swing: THREE.Group | null = null
+  private swingT = 0
+  /** погойдати гойдалку; busy — на ній хтось сидить */
+  tickSwing(dt: number, busy: boolean) {
+    if (!this.swing) return
+    this.swingT += dt * (busy ? 2.2 : 1.2)
+    this.swing.rotation.x = Math.sin(this.swingT) * (busy ? 0.22 : 0.06)
+  }
+
+  /** жердинки — дерев'яні палички від стінки до стінки; дах — ґратки */
+  private buildPerches(g: THREE.Group, wire: THREE.Material) {
+    const { halfW: W, halfD: D, height: H } = this.dims
+    const wood = mat(0xb5824e, 0.8)
+    this.swing = null
+    for (const p of this.perches) {
+      const len = p.x1 - p.x0
+      if (p.swing) {
+        // гойдалка: перекладина на двох мотузках від даху; крутиться довкола точки кріплення
+        const sw = new THREE.Group()
+        sw.position.set((p.x0 + p.x1) / 2, H, p.z)
+        const rod = cyl(wood, 0.07, 0.07, len)
+        rod.rotation.z = Math.PI / 2
+        sw.add(at(rod, 0, p.y - H, 0))
+        for (const s of [-1, 1]) sw.add(at(cyl(0xd9c9a8, 0.025, 0.025, H - p.y), s * len / 2, (p.y - H) / 2, 0))
+        // кольорові намистинки
+        for (const [k, c] of [[-0.25, 0xff6b6b], [0, 0xfcc419], [0.25, 0x4dabf7]] as const) sw.add(at(cyl(c, 0.06, 0.06, 0.1), k * len, (p.y - H) / 2 - 0.3, 0))
+        sw.userData.live = true
+        this.swing = sw
+        g.add(sw)
+        continue
+      }
+      const rod = cyl(wood, 0.09, 0.09, len)
+      rod.rotation.z = Math.PI / 2
+      g.add(at(rod, (p.x0 + p.x1) / 2, p.y - 0.09, p.z))
+      // кріплення до задньої стінки
+      for (const x of [p.x0 + 0.1, p.x1 - 0.1]) {
+        const arm = cyl(wire, 0.03, 0.03, p.z + D)
+        arm.rotation.x = Math.PI / 2
+        g.add(at(arm, x, p.y - 0.09, (p.z - D) / 2))
+      }
+    }
+    // дах — ґратки, щоб не вилетіли
+    const roof: THREE.Mesh[] = []
+    for (let z = -D; z <= D + 0.01; z += 0.6) {
+      const b = cyl(wire, 0.03, 0.03, W * 2 + 0.2)
+      b.rotation.z = Math.PI / 2
+      roof.push(at(b, 0, H, z))
+    }
+    g.add(merged(roof, wire))
   }
 
   /** полиці з бортиком і драбинки зі сходинками */

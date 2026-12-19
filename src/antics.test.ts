@@ -10,7 +10,7 @@ import { meet, relKey, type Meeting } from './social'
 import { makeCat } from './cats'
 import { makePet, newGame, type Save } from './state'
 import { overcrowd } from './sim'
-import { SPECIES, type Species } from './config'
+import { isBird, SPECIES, type Species } from './config'
 
 const idle: HandInfo = {
   x: 1e4, z: 1e4, speed: 0, inside: false, tool: 'hand', food: null, pressed: false, overPet: false, grab: false,
@@ -46,9 +46,13 @@ describe('витівки за видом', () => {
 
   it('чухатися, вилизувати зад, потягуватися й лежати на боці може кожен вид', () => {
     const common = ['itch', 'rearLick', 'stretch', 'lieSide', 'roll']
-    for (const sp of Object.keys(SPECIES) as Species[]) {
+    for (const sp of (Object.keys(SPECIES) as Species[]).filter((x) => !isBird(x))) {
       for (const k of common) expect(antics(sp)).toContain(k)
     }
+  })
+
+  it('птахи не валяються: чухаються, перебирають хвіст і потягують крило', () => {
+    expect(antics('budgie')).toEqual(['itch', 'rearLick', 'stretch'])
   })
 })
 

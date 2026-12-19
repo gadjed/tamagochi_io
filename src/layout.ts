@@ -116,6 +116,8 @@ export function placeBlocker(area: Area, cage: Cage, id: PlaceId, at: Placement)
     if (!inRect(L, q.x, q.z) || area.blocked?.(q.x, q.z, 0.3, at.lvl)) return 'Вхід упирається в стінку — поверни клавішею R'
   }
   for (const r of area.ramps) {
+    // переліт птаха — у повітрі, предметам на дні не заважає
+    if (r.kind === 'fly') continue
     for (const e of [r.lo, r.hi]) {
       if (e.lvl === at.lvl && Math.hypot(e.x - at.x, e.z - at.z) < it.r + RAMP_GAP) return 'Не загороджуй драбинку'
     }

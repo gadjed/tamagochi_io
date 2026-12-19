@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { baseOf, HAMMOCK_REST_Y, interests, SPECIES, turn, type FoodId, type ItemId, type MultiItem, type PlaceId, type Spot, type Spots, type Species } from './config'
+import { baseOf, HAMMOCK_REST_Y, interests, isBird, SPECIES, turn, type FoodId, type ItemId, type MultiItem, type PlaceId, type Spot, type Spots, type Species } from './config'
 import type { Tool } from './scene/hand'
 import type { Obstacle } from './scene/items'
 import { clamp, emotionOf, growth, homesick, isAdult, isNewborn, isSick, MAX_POOPS } from './sim'
@@ -36,7 +36,7 @@ export interface Rect { minX: number; maxX: number; minZ: number; maxZ: number }
 export interface Level extends Rect { y: number }
 export interface RampEnd { x: number; z: number; lvl: number }
 /** драбинка між поверхами; у квартирі — стрибок на меблі чи лазіння по оббивці (лише для тих, хто вміє) */
-export interface Ramp { lo: RampEnd; hi: RampEnd; kind?: 'jump' | 'climb' }
+export interface Ramp { lo: RampEnd; hi: RampEnd; kind?: 'jump' | 'climb' | 'fly' }
 /** прохід із зони: точка з цього боку й точка з того */
 export interface Door { x: number; z: number; ox: number; oz: number; to: number }
 /** частина нижнього поверху зі стінами: хатинка, кімната */
@@ -56,6 +56,8 @@ export interface Place {
   roam: boolean
   /** цікаві місця для вигулу; hide — схованка, щоб поспати */
   pois: { x: number; z: number; hide?: boolean; table?: boolean }[]
+  /** пташина клітка: поверх-гойдалка (якщо є) */
+  swingLvl?: number
 }
 
 export const inRect = (r: Rect, x: number, z: number, m = 0) =>
@@ -197,6 +199,8 @@ type Kind =
   /** хом'як розриває підстилку: шар росте */
   | 'dig'
   | 'held' | 'fall' | 'bath' | 'trick'
+  /** птахи: висиджує яйця; щебече; балакає з дзеркальцем; гойдається */
+  | 'brood' | 'sing' | 'mirror' | 'swing'
   | 'meet' | 'await' | 'follow' | Meeting
 
 interface Action {
@@ -254,6 +258,8 @@ const MEET_DUR: Record<Meeting, number> = { sniff: 1.8, cuddle: 6, spar: 4.5, ma
 
 /** витівки, які може показати тваринка цього виду: кувырки — хом'як і шиншила, стрибки — свинка й кролик */
 export function antics(species: Species): Kind[] {
+  // птахи не валяються: лише чухаються, перебирають хвіст і потягують крило
+  if (isBird(species)) return ['itch', 'rearLick', 'stretch']
   const common: Kind[] = ['itch', 'rearLick', 'stretch', 'lieSide', 'roll']
   return species === 'hamster' || species === 'chinchilla' ? [...common, 'somersault'] : [...common, 'hop']
 }
@@ -331,7 +337,8 @@ export class Brain {
     if (this.climb) {
       const { r, up, k } = this.climb
       const a = up ? r.lo : r.hi, b = up ? r.hi : r.lo
-      const arc = this.jumpsOn(r) ? 4 * JUMP_ARC * k * (1 - k) : 0
+      // переліт — пологою дугою, стрибок — високою
+      const arc = r.kind === 'fly' ? 4 * 0.45 * k * (1 - k) : this.jumpsOn(r) ? 4 * JUMP_ARC * k * (1 - k) : 0
       return THREE.MathUtils.lerp(L[a.lvl].y, L[b.lvl].y, k) + arc
     }
     const o = this.over
@@ -458,7 +465,9 @@ export class Brain {
   /** назва анімації для моделі */
   anim() {
     const a = this.act
+    if (this.climb?.r.kind === 'fly') return 'fly'
     if (a.phase === 'go') return 'walk'
+    if (a.kind === 'swing') return 'sing'
     if (a.kind === 'hay' || a.kind === 'bowl') return 'eat'
     if (a.kind === 'yuck') return 'idle'
     if (a.kind === 'nurse') return 'eatHand'
@@ -654,6 +663,7 @@ export class Brain {
     const vig = st.energy / 100
     if (this.place.roam) return this.decideRoam()
     if (isNewborn(this.p) && this.decideNewborn()) return
+    if (isBird(this.p.species)) return this.decideBird()
     const opts: [Kind, number][] = [
       ['idle', 40],
       // шиншилі в багатоповерховій клітці — стрибати поверхами вдвічі цікавіше
@@ -712,6 +722,106 @@ export class Brain {
         r -= w
         if (r <= 0) { kind = k; break }
       }
+    }
+    this.begin(kind, food)
+  }
+
+  /** яйця в цій клітці */
+  private get eggs() {
+    return this.c.eggs ?? []
+  }
+
+  /** чи сидить зараз на яйцях */
+  get brooding() {
+    return this.act.kind === 'brood' && this.act.phase === 'do'
+  }
+
+  /** де висиджувати: на кладці; а як яєць ще нема — у гнізді чи в затишному кутку */
+  private broodSpot() {
+    const E = this.eggs
+    if (E.length) return { x: E.reduce((n, e) => n + e.x, 0) / E.length, z: E.reduce((n, e) => n + e.z, 0) / E.length }
+    return this.has('nest') ? this.spot('nest') : this.spots.nest
+  }
+
+  /** сісти на яйця (чи в гніздо, щоб знестися) */
+  brood(dur = rand(25, 45)) {
+    const p = this.broodSpot()
+    this.start('brood', { tx: p.x, tz: p.z, lvl: 0, dur })
+  }
+
+  /** птахи: більше на жердинках, ніж на дні; щебечуть, гойдаються, висиджують яйця */
+  private decideBird() {
+    const st = this.p.stats, tr = this.p.traits
+    const sick = isSick(this.p)
+    const active = sick ? 0.1 : 1
+    const vig = st.energy / 100
+    const opts: [Kind, number][] = [['idle', 30], ['wander', (40 + tr.curiosity * 0.5) * active], ['groom', 22]]
+    const food = this.nearestFood()
+    if (food && st.satiety < 92) opts.push(['eat', (105 - st.satiety) * (1.5 + tr.gluttony / 50)])
+    if (!food && (this.c.food ?? 0) > 3 && st.satiety < 70) opts.push(['bowl', (85 - st.satiety) * 3])
+    if (this.c.water > 2 && st.hydration < 70) opts.push(['drink', (80 - st.hydration) * 3])
+    if (st.energy < 55) opts.push(['sleep', (60 - st.energy) * 4])
+    opts.push(['sing', (8 + tr.playfulness * 0.2) * active * (0.5 + vig)])
+    if (this.has('mirror') && !this.taken('mirror')) opts.push(['mirror', (6 + tr.playfulness * 0.35) * active])
+    if (this.place.swingLvl !== undefined && !this.taken('swing')) opts.push(['swing', (8 + tr.playfulness * 0.25) * active])
+    if (st.trust > 55) opts.push(['approach', tr.curiosity * 0.6 * active])
+    opts.push(...this.anticOpts(active))
+    if (this.socialCd <= 0 && this.sociable().length) {
+      const suitor = this.sociable().some((m) => suitors(this.p, m.p))
+      opts.push(['meet', (25 + tr.curiosity * 0.3 + tr.affection * 0.3) * active * (0.5 + vig) * (suitor ? 2.5 : 1)])
+    }
+    // пташеня тримається мами
+    if (this.mom() && growth(this.p) < 0.6) opts.push(['follow', 50 * (1 - growth(this.p))])
+    // яйця: мама сидить на них майже весь час, тато — підміняє; кладку без нагляду гріють охочіше
+    const mine = this.eggs.filter((e) => e.mom === this.p.id || e.dad === this.p.id)
+    if (mine.length && isAdult(this.p) && !this.taken('brood')) {
+      const mom = mine.some((e) => e.mom === this.p.id)
+      opts.push(['brood', (mom ? 260 : 45) * (st.satiety > 25 && st.hydration > 25 ? 1 : 0.2)])
+    }
+    let kind: Kind = 'idle'
+    if (st.energy < 10) kind = 'sleep'
+    else {
+      let r = Math.random() * opts.reduce((n, o) => n + o[1], 0)
+      for (const [k, w] of opts) if ((r -= w) <= 0) { kind = k; break }
+    }
+    const L = this.place.levels
+    const perches = L.map((_, i) => i).filter((i) => i > 0 && i !== this.place.swingLvl)
+    const onPerch = (lvl: number) => {
+      const R = L[lvl]
+      return { tx: rand(R.minX, R.maxX), tz: (R.minZ + R.maxZ) / 2, lvl }
+    }
+    switch (kind) {
+      case 'wander': {
+        // перелітає на іншу жердинку; зрідка — спускається на дно погуляти
+        if (perches.length && Math.random() < 0.8) {
+          const others = perches.filter((i) => i !== this.lvl)
+          return this.start('wander', onPerch(others[Math.floor(Math.random() * others.length)] ?? perches[0]))
+        }
+        const pt = randomPoint(this.place, 0)
+        return this.start('wander', { tx: pt.x, tz: pt.z, lvl: 0 })
+      }
+      case 'sleep': {
+        // спить на найвищій жердинці
+        const top = perches.reduce((b, i) => (L[i].y > L[b]?.y ? i : b), perches[0])
+        if (top !== undefined) return this.start('sleep', onPerch(top))
+        return this.start('sleep', { phase: 'do', dur: 12 })
+      }
+      case 'idle': case 'groom': case 'sing': {
+        // на жердинці — сидить там, де є; на дні — частіше злітає нагору
+        if (this.lvl === 0 && perches.length && Math.random() < 0.6) {
+          return this.start(kind, { ...onPerch(perches[Math.floor(Math.random() * perches.length)]), dur: rand(3, 7) })
+        }
+        return this.start(kind, { phase: 'do', dur: kind === 'sing' ? rand(3, 6) : rand(2, 5) })
+      }
+      case 'mirror': {
+        const m = this.spot('mirror')
+        return this.start('mirror', { tx: m.x, tz: m.z + 0.75, lvl: 0, dur: rand(5, 10), fx: m.x, fz: m.z })
+      }
+      case 'swing': {
+        const R = L[this.place.swingLvl!]
+        return this.start('swing', { tx: (R.minX + R.maxX) / 2, tz: (R.minZ + R.maxZ) / 2, lvl: this.place.swingLvl, dur: rand(6, 12) })
+      }
+      case 'brood': return this.brood()
     }
     this.begin(kind, food)
   }
@@ -1581,6 +1691,26 @@ export class Brain {
         this.y = Math.sin(Math.min(1, a.t / a.dur) * Math.PI) * 0.45
         if (a.t > a.dur) { this.y = 0; this.decide() }
         break
+      case 'mirror':
+        if (a.phase === 'do') {
+          // щебече до «сусіда» в дзеркальці
+          this.face(a.fx ?? this.x, a.fz ?? this.z, dt)
+          st.fun = clamp(st.fun + 2.5 * dt)
+          if (a.t > a.dur) this.decide()
+        }
+        break
+      case 'sing': case 'swing':
+        if (a.phase === 'do') {
+          st.fun = clamp(st.fun + (a.kind === 'swing' ? 2.5 : 1.2) * dt)
+          if (a.t > a.dur) this.decide()
+        }
+        break
+      case 'brood':
+        if (a.phase === 'do') {
+          // яйця вилупилися (чи їх нема й нестися не час) — встає
+          if (a.t > a.dur || (!this.eggs.length && !this.p.pregnancy)) this.decide()
+        }
+        break
       default:
         if (a.phase === 'do' && a.t > a.dur) this.decide()
     }
@@ -1982,12 +2112,13 @@ export class Brain {
     const len = Math.hypot(horiz, rise) || 1
     const jump = this.jumpsOn(c.r)
     // стрибок — швидкий, дугою (див. base); лізти — повільно, тіло вздовж стінки
-    c.k = Math.min(1, c.k + (jump ? dt / JUMP_TIME : (pace * 0.55 * dt) / len))
+    const fly = c.r.kind === 'fly'
+    c.k = Math.min(1, c.k + (fly ? dt / Math.max(0.55, len / 5.5) : jump ? dt / JUMP_TIME : (pace * 0.55 * dt) / len))
     this.x = THREE.MathUtils.lerp(a.x, b.x, c.k)
     this.z = THREE.MathUtils.lerp(a.z, b.z, c.k)
     this.face(b.x, b.z, dt * 3)
-    this.pitch = Math.atan2(rise, horiz) * (jump ? 0.4 : 1)
-    this.speed = jump ? pace : pace * 0.55
+    this.pitch = fly ? Math.atan2(rise, horiz) * 0.3 : Math.atan2(rise, horiz) * (jump ? 0.4 : 1)
+    this.speed = fly || jump ? pace : pace * 0.55
     if (c.k >= 1) {
       this.lvl = b.lvl
       this.climb = null

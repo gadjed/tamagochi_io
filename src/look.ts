@@ -73,8 +73,19 @@ const RABBIT_COATS: Coat[] = [
   { name: 'палевий', main: 0xe2c79b, light: 0xfaefdc, dark: 0xb79664 },
 ]
 
+/** папужки: main — тіло, light — «маска» на голові, dark — хвилясті смужки на крилах */
+const BUDGIE_COATS: Coat[] = [
+  { name: 'зелений', main: 0x5fbf3f, light: 0xf4dc3c, dark: 0x1d1d1b },
+  { name: 'блакитний', main: 0x4aa3df, light: 0xf4f6f8, dark: 0x1d1d1b },
+  { name: 'фіолетовий', main: 0x8e6cc8, light: 0xf4f6f8, dark: 0x22202a },
+  { name: 'оливковий', main: 0x8a9a3c, light: 0xf0d64a, dark: 0x262618 },
+  { name: 'сірий', main: 0x9aa0a6, light: 0xf2f2f2, dark: 0x2a2b2d },
+  { name: 'жовтий лютино', main: 0xf4dc3c, light: 0xfff3a0, dark: 0xe3c440, ruby: 1 },
+  { name: 'білий альбінос', main: 0xf6f6f4, light: 0xffffff, dark: 0xdcdcd8, ruby: 1 },
+]
+
 const COATS: Record<Species, Coat[]> = {
-  hamster: HAMSTER_COATS, guinea: GUINEA_COATS, chinchilla: CHINCHILLA_COATS, rabbit: RABBIT_COATS,
+  hamster: HAMSTER_COATS, guinea: GUINEA_COATS, chinchilla: CHINCHILLA_COATS, rabbit: RABBIT_COATS, budgie: BUDGIE_COATS,
 }
 
 const WHITE = 0xfbf7f1
@@ -85,6 +96,8 @@ const PATTERNS: Record<Species, [Pattern, number][]> = {
   // у шиншил «агуті» — це стандартне забарвлення: темніша спина, біле черевце
   chinchilla: [['agouti', 4], ['self', 2.5], ['spot', 1.5]],
   rabbit: [['agouti', 2], ['self', 2.5], ['dutch', 1.5], ['spot', 1.5], ['himalayan', 1]],
+  // папужки: звичайні й строкаті («пайд» — світлі плями на тілі)
+  budgie: [['self', 4], ['spot', 1.5]],
 }
 
 const HAIR: Record<Species, [Hair, number][]> = {
@@ -92,6 +105,7 @@ const HAIR: Record<Species, [Hair, number][]> = {
   guinea: [['short', 5], ['rosette', 3], ['long', 2]],
   chinchilla: [['short', 1]],
   rabbit: [['short', 7], ['long', 2]],
+  budgie: [['short', 1]],
 }
 
 export const PATTERN_NAMES: Record<Pattern, string> = {

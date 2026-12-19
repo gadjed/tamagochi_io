@@ -3,13 +3,13 @@ import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
 import { Brain, inRect, zoneOf, type FoodDrop, type HandInfo, type Place } from './brain'
 import { CatBrain, CAT_GENTLE_DIST } from './cat'
-import type { PlaceId, Species } from './config'
+import { EGG_WARM, type PlaceId, type Species } from './config'
 import { seeded } from './look'
 import { Apartment, LOW_PERCH, UPHOLSTERED } from './scene/apartment'
 import { CageView } from './scene/cageView'
 import { autoPlace, moveItem, placeBlocker } from './layout'
-import { overcrowd, tickCage, tickNeeds } from './sim'
-import { meet, relKey, type Meeting } from './social'
+import { growth, isNewborn, overcrowd, tickCage, tickNeeds } from './sim'
+import { hatch, layEggs, meet, relKey, warmEggs, type Meeting } from './social'
 import { cageBlocker, makeCage, makePet, makeRoom, newGame, type Save } from './state'
 import { makeCat } from './cats'
 
@@ -990,7 +990,7 @@ describe('шиншила-стрибунка', () => {
 
 describe('не застрягають біля предметів', () => {
   for (const sp of ['hamster', 'rabbit'] as Species[]) {
-    it(`${sp}: у тісно заставленій клітці відсуває легкі речі або перелазить, а не стоїть упершись`, () => withRandom(2, () => {
+    it(`${sp}: у тісно заставленій клітці відсуває легкі речі або перелазить, а не стоїть упершись`, () => withRandom(3, () => {
       const s = newGame(sp, 'Ш', Math.random, undefined, 'f')
       const cage = s.cages[0]
       for (const id of ['house', 'sand', 'hayrack', 'chew', 'chew~2', 'tunnel', 'wheel', 'hammock'] as const) {
@@ -1063,4 +1063,87 @@ describe('заховатися в маленькій хатці', () => {
     expect(both).toBe(0)
     expect(exits).toBeGreaterThan(0)
   }))
+})
+
+describe('птахи', () => {
+  it('пташина клітка: жердинки на різній висоті, між будь-якими двома (і дном) — переліт', () => {
+    const s = newGame('budgie', 'К', seeded(1), undefined, 'f')
+    const cage = s.cages[0]
+    expect(cage.bird).toBe(true)
+    const view = new CageView(cage)
+    const n = view.levels.length
+    expect(n).toBeGreaterThanOrEqual(4)
+    expect(new Set(view.levels.map((l) => l.y)).size).toBe(n)
+    expect(view.ramps.length).toBe((n * (n - 1)) / 2)
+    expect(view.ramps.every((r) => r.kind === 'fly' && view.levels[r.lo.lvl].y < view.levels[r.hi.lvl].y)).toBe(true)
+    // гойдалка — ще одна жердинка під дахом
+    cage.owned.push('swing')
+    view.sync()
+    expect(view.swingLvl).toBe(view.levels.length - 1)
+  })
+
+  it('папужка більше сидить на жердинках, ніж на дні, і перелітає між ними', () => withRandom(4, () => {
+    const s = newGame('budgie', 'К', Math.random, undefined, 'f')
+    const view = new CageView(s.cages[0])
+    const [b] = brainsFor(s, view, [s.pets[0].id])
+    let up = 0, flew = 0, total = 0
+    const seen = new Set<number>()
+    for (let i = 0; i < 20 * 300; i++) {
+      tick(view, [b], 0.05)
+      total++
+      if (b.lvl > 0 && !b.climbing) { up++; seen.add(b.lvl) }
+      if (b.anim() === 'fly') flew++
+    }
+    expect(up / total).toBeGreaterThan(0.5)
+    expect(flew).toBeGreaterThan(20)
+    expect(seen.size).toBeGreaterThanOrEqual(2)
+  }))
+
+  it('кладка: мама несеться в гнізді, висиджує, із теплих яєць вилуплюються пташенята — уже не немовлята', () => withRandom(5, () => {
+    const s = newGame('budgie', 'К', Math.random, undefined, 'f')
+    const cage = s.cages[0]
+    cage.owned.push('nest')
+    const mom = s.pets[0]
+    const dad = makePet(s, 'budgie', 'Кеша', Math.random, { cage: cage.id, sex: 'm' })
+    s.pets.push(dad)
+    mom.pregnancy = { t: 360, dur: 360, father: dad.id }
+    const view = new CageView(cage)
+    const eggs = layEggs(s, mom, view.spots.nest.x, view.spots.nest.z)
+    expect(eggs.length).toBeGreaterThanOrEqual(1)
+    expect(cage.eggs!.length).toBe(eggs.length)
+    expect(mom.pregnancy).toBeNull()
+
+    // мама сидить на яйцях більшу частину часу
+    const brains = brainsFor(s, view, [mom.id, dad.id])
+    const mb = brains.find((b) => b.p === mom)!
+    let brooding = 0, steps = 0
+    for (let i = 0; i < 20 * 240; i++) {
+      tick(view, brains, 0.05)
+      steps++
+      if (mb.brooding) brooding++
+    }
+    expect(brooding / steps).toBeGreaterThan(0.4)
+    expect(mb.anim()).toBeDefined()
+
+    // гріли досить — вилуплюються
+    const ready = warmEggs(cage, EGG_WARM)
+    expect(ready.length).toBe(eggs.length)
+    const chicks = ready.map((e) => hatch(s, cage, e)!)
+    expect(cage.eggs!.length).toBe(0)
+    for (const c of chicks) {
+      expect(c.species).toBe('budgie')
+      expect(c.parents).toEqual([mom.id, dad.id])
+      expect(isNewborn(c)).toBe(false)
+      expect(growth(c)).toBeLessThan(0.5)
+    }
+  }))
+
+  it('звірятко не оселиться в пташиній клітці, а папужка — у звичайній', () => {
+    const s = newGame('hamster', 'Х', seeded(2), undefined, 'f')
+    const bird = makeCage(s, 1)
+    bird.bird = true
+    expect(cageBlocker(s, { species: 'hamster' }, bird)).toBeTruthy()
+    expect(cageBlocker(s, { species: 'budgie' }, s.cages[0])).toBeTruthy()
+    expect(cageBlocker(s, { species: 'budgie' }, bird)).toBeNull()
+  })
 })

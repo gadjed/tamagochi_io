@@ -118,7 +118,29 @@ class Sound {
 
   /** голос тваринки; vol — гучність з урахуванням відстані до камери */
   voice(species: Species, v: Voice, vol = 1, every = 0) {
+    if (species === 'budgie') return this.chirp(v, vol, every)
     return this.sample(`${species}:${v}`, vol, every)
+  }
+
+  private lastChirp = -999
+  /** папужка: записів нема — щебет синтезом, кілька швидких висвистів угору-вниз */
+  private chirp(v: Voice, vol: number, every: number) {
+    // їсть, гризе, бігає — не щебече: хай звучить звичайний синтез (хрумкіт)
+    if (v === 'eat' || v === 'hay' || v === 'gnaw' || v === 'run' || v === 'wheel' || v === 'toy') return false
+    const c = this.ctx
+    if (this.muted || !c || c.state !== 'running' || vol < 0.02) return true
+    if (c.currentTime - this.lastChirp < Math.max(every, 0.25)) return true
+    this.lastChirp = c.currentTime
+    const n = v === 'talk' ? 3 + Math.floor(Math.random() * 4) : v === 'baby' ? 2 : v === 'spar' ? 4 : 1 + Math.floor(Math.random() * 2)
+    const base = v === 'baby' ? 3400 : v === 'spar' ? 2000 : 2600
+    let d = 0
+    for (let i = 0; i < n; i++) {
+      const f = base * (0.85 + Math.random() * 0.4), len = 0.05 + Math.random() * 0.07
+      const up = Math.random() < 0.6
+      this.tone('sine', up ? f : f * 1.35, up ? f * 1.35 : f, len, 0.05 * vol, d)
+      d += len + 0.02 + Math.random() * 0.05
+    }
+    return true
   }
 
   catVoice(v: CatVoice, vol = 1, every = 0) {

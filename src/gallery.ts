@@ -5,7 +5,7 @@ import { SPECIES, type Species } from './config'
 import { describeLook, rollLook, seeded } from './look'
 import { CageView } from './scene/cageView'
 import { CatModel } from './scene/catModel'
-import { PetModel } from './scene/petModel'
+import { makeCreature, type Creature } from './scene/creature'
 import type { World } from './scene/world'
 
 export function gallery(world: World) {
@@ -44,14 +44,15 @@ export function gallery(world: World) {
     requestAnimationFrame(loop)
     return
   }
-  const pets: PetModel[] = []
+  const pets: Creature[] = []
+  const pose = q.get('pose') ?? 'idle'
   const labels: { el: HTMLDivElement; at: THREE.Vector3 }[] = []
   const cols = close ? n : 4
   for (let i = 0; i < n; i++) {
     const all = Object.keys(SPECIES) as Species[]
     const sp: Species = species ?? all[i % all.length]
     const look = rollLook(sp, seeded(seed + i))
-    const pet = new PetModel(sp, look)
+    const pet = makeCreature(sp, look, i % 2 ? 'f' : 'm')
     const c = i % cols, r = Math.floor(i / cols)
     const x = (c - (cols - 1) / 2) * (close ? 2.6 : 2.3)
     const z = close ? 1 : 1.6 - r * 2.6
@@ -83,7 +84,7 @@ export function gallery(world: World) {
     const dt = Math.min(0.05, (now - last) / 1000)
     last = now
     t += dt
-    pets.forEach((p) => p.animate(dt, { speed: 0, emotion: 'calm', action: 'idle', t: 0.3, actT: t, fur: 100 }))
+    pets.forEach((p) => p.animate(dt, { speed: 0, emotion: 'calm', action: pose, t, actT: t, fur: 100 }))
     world.renderer.render(world.scene, cam)
     for (const l of labels) {
       const v = l.at.clone().project(cam)
