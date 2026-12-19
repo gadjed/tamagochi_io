@@ -6,7 +6,7 @@ import type { Look } from '../look'
 import type { Sex } from '../state'
 import { EMOTIONS } from '../sim'
 import { ALERT, DEEDS, GOOD, paintBubble, type AnimState } from './petModel'
-import { at, ball, cyl, mat } from './prims'
+import { at, ball, cyl, mat, merged } from './prims'
 
 const sides = [-1, 1] as const
 const hex = (n: number) => '#' + n.toString(16).padStart(6, '0')
@@ -265,14 +265,18 @@ export class BirdModel {
 
     // дзьоб: гачок униз, наполовину в пір'ї; знизу — коротка нижня щелепа
     const beakMat = mat(0xe8bf7e, 0.4)
-    // верхня щелепа — гачок: кругла основа й загнутий донизу та назад кінчик
+    // верхня щелепа — гачок: дуга з кульок, що тоншають від основи (під восковицею) вперед і вниз,
+    // а кінчик загинається трохи назад, до горла
     const beak = new THREE.Group()
-    beak.add(ball(beakMat, 0.05, 1, 0.9, 0.8))
-    const hook = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.07, 10).translate(0, -0.035, 0), beakMat)
-    hook.position.set(0, -0.025, 0.02)
-    hook.rotation.x = -0.55
-    beak.add(hook)
-    beak.position.set(0, -0.035, R * 0.94)
+    const arc: THREE.Mesh[] = []
+    const N = 22, rc = 0.046
+    for (let k = 0; k <= N; k++) {
+      const f = k / N, a = f * 2.2
+      const r = 0.039 * (1 - f) ** 0.8 + 0.006 * f
+      arc.push(at(ball(beakMat, r, 0.85, 1, 1), 0, rc * Math.cos(a) - rc, rc * Math.sin(a)))
+    }
+    beak.add(merged(arc, beakMat))
+    beak.position.set(0, -0.01, R * 0.9)
     this.head.add(beak)
     this.jaw = at(ball(mat(0xd9ad6c, 0.5), 0.026, 1.1, 0.6, 1), 0, -0.085, R * 0.86)
     this.head.add(this.jaw)
