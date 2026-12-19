@@ -1,5 +1,6 @@
-// Хвилястий папужка: кругле тільце, «маска» на голові, хвилясті смужки на крилах, довгий хвіст.
-// Той самий набір методів, що й у PetModel: main.ts і прев'ю працюють з обома однаково
+// Хвилястий папужка. Анатомія: стрункий тулуб-крапля з шиєю (одна обточена форма), кругла голова з
+// «маскою» й смугастим тім'ям, складені крила-листки зі «лускою» пір'я, віяло довгих хвостових пір'їн,
+// короткі лапки з двома пальцями вперед і двома назад. Набір методів — як у PetModel
 import * as THREE from 'three'
 import type { Look } from '../look'
 import type { Sex } from '../state'
@@ -8,99 +9,162 @@ import { ALERT, DEEDS, GOOD, paintBubble, type AnimState } from './petModel'
 import { at, ball, cyl, mat } from './prims'
 
 const sides = [-1, 1] as const
+const hex = (n: number) => '#' + n.toString(16).padStart(6, '0')
+const mix = (a: number, b: number, k: number) => new THREE.Color(a).lerp(new THREE.Color(b), k).getHex()
 
-/** крила й спинка: світле тло з темними хвилястими дужками — звідси й «хвилястий» */
-function wavyTexture(base: number, wave: number, edge: number) {
+function canvasTex(draw: (g: CanvasRenderingContext2D, W: number, H: number) => void, W = 256, H = 256) {
   const c = document.createElement('canvas')
-  c.width = c.height = 128
-  const g = c.getContext('2d')!
-  const hex = (n: number) => '#' + n.toString(16).padStart(6, '0')
-  g.fillStyle = hex(base)
-  g.fillRect(0, 0, 128, 128)
-  g.strokeStyle = hex(wave)
-  g.lineWidth = 3
-  for (let row = 0; row < 14; row++) {
-    for (let col = -1; col < 10; col++) {
-      const x = col * 16 + (row % 2) * 8, y = row * 10
+  c.width = W
+  c.height = H
+  draw(c.getContext('2d')!, W, H)
+  const t = new THREE.CanvasTexture(c)
+  t.colorSpace = THREE.SRGBColorSpace
+  t.anisotropy = 4
+  return t
+}
+
+/** нахил тулуба: верх (груди, шия) — уперед; сидить майже вертикально, як на жердинці */
+const LEAN = 0.38
+/** хвіст іде вниз і назад — продовжує лінію спини */
+const TAIL = 0.28
+
+/** профіль тулуба від клоаки (0) до шиї: найширший — груди; далі звужується в шию під голову */
+const BODY_PROFILE: [number, number][] = [
+  [0.03, 0], [0.09, 0.05], [0.175, 0.12], [0.24, 0.22], [0.275, 0.33], [0.285, 0.42], [0.27, 0.52],
+  [0.235, 0.61], [0.19, 0.69], [0.16, 0.76], [0.15, 0.8],
+]
+
+/** тулуб: основний колір; на загривку — смужки (продовження тім'я); у строкатих — світлі плями.
+ * UV токарної форми: u — довкола (0 — груди, 0.5 — спина), v — знизу вгору */
+function bodyTexture(main: number, light: number, dark: number, pied: boolean, seed: number) {
+  return canvasTex((g, W, H) => {
+    g.fillStyle = hex(main)
+    g.fillRect(0, 0, W, H)
+    // загривок і верх спини смугасті
+    g.strokeStyle = hex(dark)
+    g.lineCap = 'round'
+    for (let k = 0; k < 7; k++) {
+      const y = 4 + k * 7
+      g.globalAlpha = 0.85 * (1 - k / 8)
+      g.lineWidth = 2.4
       g.beginPath()
-      g.arc(x + 8, y, 7, 0.15 * Math.PI, 0.85 * Math.PI)
+      for (let x = W * 0.3; x <= W * 0.7; x += 3) {
+        const edge = Math.min(x - W * 0.3, W * 0.7 - x) / (W * 0.08)
+        if (edge < 0) continue
+        g.lineTo(x, y + Math.sin(x * 0.35) * 1.6 + (1 - Math.min(1, edge)) * 4)
+      }
       g.stroke()
     }
-  }
-  // краї пір'їн — тонка світла облямівка
-  g.strokeStyle = hex(edge)
-  g.lineWidth = 1.5
-  for (let row = 0; row < 14; row++) {
-    g.beginPath()
-    g.moveTo(0, row * 10 + 6)
-    g.lineTo(128, row * 10 + 6)
-    g.stroke()
-  }
-  const t = new THREE.CanvasTexture(c)
-  t.colorSpace = THREE.SRGBColorSpace
-  t.wrapS = t.wrapT = THREE.RepeatWrapping
-  return t
-}
-
-/** голова: спереду — світла маска (чоло, обличчя), на тімʼї й потилиці — хвилясті смужки.
- * У SphereGeometry перед (+z) — u≈0.25, потилиця — u≈0.75; верх текстури — тімʼя */
-function headTexture(light: number, dark: number) {
-  const c = document.createElement('canvas')
-  c.width = c.height = 128
-  const g = c.getContext('2d')!
-  const hex = (n: number) => '#' + n.toString(16).padStart(6, '0')
-  g.fillStyle = hex(light)
-  g.fillRect(0, 0, 128, 128)
-  g.strokeStyle = hex(dark)
-  g.lineWidth = 2.5
-  for (let y = 8; y < 90; y += 8) {
-    g.beginPath()
-    for (let x = 0; x <= 128; x += 2) g.lineTo(x, y + Math.sin(x * 0.4) * 1.5)
-    g.stroke()
-  }
-  // маска поверх смужок: від чола до горла, по щоках
-  g.fillStyle = hex(light)
-  g.beginPath()
-  g.ellipse(32, 78, 30, 62, 0, 0, Math.PI * 2)
-  g.fill()
-  const t = new THREE.CanvasTexture(c)
-  t.colorSpace = THREE.SRGBColorSpace
-  return t
-}
-
-/** тільце: основний колір; у строкатих («пайд») — світлі плями */
-function bodyTexture(main: number, light: number, pied: boolean, seed: number) {
-  const c = document.createElement('canvas')
-  c.width = c.height = 128
-  const g = c.getContext('2d')!
-  const hex = (n: number) => '#' + n.toString(16).padStart(6, '0')
-  g.fillStyle = hex(main)
-  g.fillRect(0, 0, 128, 128)
-  if (pied) {
-    g.fillStyle = hex(light)
-    let s = seed
-    const r = () => ((s = (s * 16807) % 2147483647) / 2147483647)
-    for (let k = 0; k < 4; k++) {
-      g.beginPath()
-      g.ellipse(r() * 128, 40 + r() * 70, 14 + r() * 20, 10 + r() * 16, r() * 3, 0, Math.PI * 2)
-      g.fill()
+    g.globalAlpha = 1
+    if (pied) {
+      g.fillStyle = hex(light)
+      let s = seed
+      const r = () => ((s = (s * 16807) % 2147483647) / 2147483647)
+      for (let k = 0; k < 5; k++) {
+        g.beginPath()
+        g.ellipse(r() * W, H * 0.35 + r() * H * 0.55, 18 + r() * 26, 12 + r() * 20, r() * 3, 0, Math.PI * 2)
+        g.fill()
+      }
     }
-  }
-  const t = new THREE.CanvasTexture(c)
-  t.colorSpace = THREE.SRGBColorSpace
-  return t
+  })
 }
 
-const mix = (a: number, b: number, k: number) => new THREE.Color(a).lerp(new THREE.Color(b), k).getHex()
+/** голова — сфера, повернута полюсами вбік (до щік, під цятки й очі): тоді меридіани йдуть поперек тім'я,
+ * як справжні смужки. u: 0 — під дзьобом, 0.25 — обличчя, 0.5 — маківка, 0.75 — потилиця */
+function headTexture(light: number, dark: number, main: number) {
+  return canvasTex((g, W, H) => {
+    g.fillStyle = hex(light)
+    g.fillRect(0, 0, W, H)
+    // потилиця й шия ззаду переходять у колір тулуба
+    const grad = g.createLinearGradient(W * 0.78, 0, W * 0.98, 0)
+    grad.addColorStop(0, hex(light))
+    grad.addColorStop(1, hex(main))
+    g.fillStyle = grad
+    g.fillRect(W * 0.78, 0, W * 0.22, H)
+    g.fillStyle = hex(main)
+    g.fillRect(W * 0.97, 0, W * 0.03, H)
+    // смужки: від лоба (тонкі, рідкі) до потилиці (густі й темні); біля полюсів (боки голови) — гаснуть
+    g.strokeStyle = hex(dark)
+    g.lineCap = 'round'
+    for (let x = W * 0.43; x < W * 0.93; x += W * 0.024) {
+      const k = (x - W * 0.43) / (W * 0.5)
+      g.lineWidth = 1.2 + k * 2.2
+      g.globalAlpha = Math.min(1, 0.35 + k * 1.2)
+      g.beginPath()
+      for (let y = H * 0.16; y <= H * 0.84; y += 3) {
+        const fade = Math.min(y - H * 0.16, H * 0.84 - y) / (H * 0.12)
+        if (fade < 1 && (y * 7 + x) % 11 > fade * 11) continue
+        g.lineTo(x + Math.sin(y * 0.14 + x) * 2.2, y)
+      }
+      g.stroke()
+    }
+    g.globalAlpha = 1
+  }, 256, 128)
+}
+
+/** складене крило: ряди пір'їн — темні серединки зі світлою облямівкою («луска»), а махові
+ * на кінчику — довгі й темні. Канва: верх — плече, низ — кінчик крила */
+function wingTexture(light: number, dark: number, main: number) {
+  return canvasTex((g, W, H) => {
+    g.fillStyle = hex(light)
+    g.fillRect(0, 0, W, H)
+    g.fillStyle = hex(dark)
+    // покривні пір'їни: дрібні вгорі, більші донизу
+    let y = 6, row = 0
+    while (y < H * 0.62) {
+      const s = 13 + (y / H) * 26
+      for (let x = -s + (row % 2) * s * 0.5; x < W + s; x += s) {
+        g.beginPath()
+        g.ellipse(x, y, s * 0.36, s * 0.42, 0, 0, Math.PI * 2)
+        g.fill()
+      }
+      y += s * 0.62
+      row++
+    }
+    // махові: довгі пір'їни з тонкими світлими краями
+    const top = H * 0.6
+    g.fillStyle = hex(mix(dark, main, 0.15))
+    g.fillRect(0, top, W, H - top)
+    g.strokeStyle = hex(mix(light, dark, 0.35))
+    g.lineWidth = 2
+    for (let x = 6; x < W; x += 16) {
+      g.beginPath()
+      g.moveTo(x, top)
+      g.lineTo(x + 4, H)
+      g.stroke()
+    }
+  })
+}
+
+/** листок: сфера, витягнута вздовж y і звужена до кінчика (низ) — крило чи пір'їна хвоста.
+ * len — довжина, wid — ширина, th — товщина; widest — де найширша (0 — верх, 1 — низ) */
+function leafGeo(len: number, wid: number, th: number, widest = 0.35, sweep = 0) {
+  const g = new THREE.SphereGeometry(1, 16, 20)
+  const p = g.attributes.position as THREE.BufferAttribute
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i)
+    const t = (1 - y) / 2
+    const f = t < widest ? 0.72 + 0.28 * Math.sin((t / widest) * Math.PI / 2) : 1 - ((t - widest) / (1 - widest)) ** 1.5 * 0.94
+    p.setX(i, p.getX(i) * f)
+    // кінчик трохи загнутий назад — щоб крило лягало по спинці
+    p.setZ(i, p.getZ(i) * f - sweep * t * t)
+  }
+  g.scale(th / 2, len / 2, wid / 2)
+  g.computeVertexNormals()
+  return g
+}
 
 export class BirdModel {
   root = new THREE.Group()
   hitbox: THREE.Mesh
-  /** тулуб із головою, крилами й хвостом — нахиляється й підстрибує цілим */
+  /** усе тіло: підстрибує й нахиляється цілим */
   private whole = new THREE.Group()
-  private body = new THREE.Group()
+  /** тулуб із крилами й хвостом — під нахилом LEAN */
+  private torso = new THREE.Group()
+  private torsoMesh: THREE.Mesh
   private head = new THREE.Group()
-  private headBase = new THREE.Vector3(0, 0.98, 0.12)
+  private headBase = new THREE.Vector3()
+  private tmp = new THREE.Vector3()
   private wings: THREE.Group[] = []
   private legs: THREE.Group[] = []
   private eyes: THREE.Object3D[] = []
@@ -118,134 +182,173 @@ export class BirdModel {
 
   constructor(look: Look, sex: Sex = 'm') {
     const seed = Math.floor(look.noise * 1e6) || 7
-    const main = look.main, light = look.light
-    const dark = look.second
+    const main = look.main, light = look.light, dark = look.second
     const ruby = look.eye !== 'black'
+    const pied = look.pattern === 'spot'
 
-    // тільце: трохи нахилене яйце — груди вперед, спинка назад
-    const bodyMat = new THREE.MeshStandardMaterial({ map: bodyTexture(main, light, look.pattern === 'spot', seed), roughness: 0.75 })
-    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.36, 22, 16), bodyMat)
-    torso.scale.set(0.88, 1.18, 0.96)
-    torso.rotation.x = -0.35
-    torso.castShadow = true
-    this.body.add(at(torso, 0, 0.55, 0))
-    // світліша пухнаста грудка
-    const chest = ball(mat(mix(main, 0xffffff, 0.12), 0.85), 0.27, 0.95, 1.1, 0.7)
-    this.body.add(at(chest, 0, 0.5, 0.13))
+    // ── тулуб: токарна крапля, від клоаки до шиї ──
+    const profile = BODY_PROFILE.map(([r, y]) => new THREE.Vector2(r, y))
+    const bodyGeo = new THREE.LatheGeometry(profile, 28)
+    bodyGeo.scale(0.9, 1, 1)
+    this.torsoMesh = new THREE.Mesh(bodyGeo, new THREE.MeshStandardMaterial({
+      map: bodyTexture(main, light, dark, pied, seed), roughness: 0.78,
+    }))
+    this.torsoMesh.castShadow = true
+    this.torso.add(this.torsoMesh)
+    this.torso.position.set(0, 0.13, -0.06)
+    this.torso.rotation.x = LEAN
 
-    // крила: пласкі краплі вздовж боків, з хвилястим візерунком; крутяться в плечі
-    const wingMat = new THREE.MeshStandardMaterial({
-      map: wavyTexture(look.pattern === 'spot' ? mix(light, main, 0.3) : light, dark, mix(light, 0xffffff, 0.4)), roughness: 0.8,
-    })
+    // ── крила: складені на спинці, кінчики сходяться над хвостом ──
+    const wingMat = new THREE.MeshStandardMaterial({ map: wingTexture(pied ? mix(light, main, 0.2) : light, dark, main), roughness: 0.8 })
+    const wingGeo = leafGeo(0.74, 0.42, 0.07, 0.32, 0.12)
     for (const s of sides) {
-      // крила складені на спинці: довгі пласкі, кінчики сходяться над хвостом
       const pivot = new THREE.Group()
-      pivot.position.set(s * 0.2, 0.84, -0.12)
-      const wing = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 12), wingMat)
-      wing.scale.set(0.3, 1.12, 0.55)
-      wing.rotation.set(-0.42, s * 0.3, s * 0.12)
-      wing.castShadow = true
-      pivot.add(at(wing, s * 0.03, -0.28, -0.1))
-      // темні кінчики махових пір'їн
-      const tip = ball(mat(mix(dark, main, 0.25), 0.8), 0.1, 0.4, 1.6, 0.45)
-      tip.rotation.set(-0.5, s * 0.3, 0)
-      pivot.add(at(tip, s * -0.01, -0.58, -0.27))
+      pivot.position.set(s * 0.1, 0.6, -0.12)
+      const w = new THREE.Mesh(wingGeo, wingMat)
+      w.position.set(s * 0.02, -0.3, -0.155)
+      // лежить на спинці: площина крила — дотична до тулуба, кінчик — до середини над хвостом
+      w.rotation.set(0.14, s * 1.05, -s * 0.1)
+      w.castShadow = true
+      pivot.add(w)
       pivot.userData.side = s
       this.wings.push(pivot)
-      this.body.add(pivot)
+      this.torso.add(pivot)
     }
 
-    // хвіст: дві довгі вузькі пір'їни, темно-сині в зелених і блакитних
-    const tailCol = mix(main, look.eye === 'black' ? 0x1f3f7a : main, 0.55)
-    const tailMat = mat(tailCol, 0.7)
-    for (const s of sides) {
-      const f = new THREE.Mesh(new THREE.ConeGeometry(0.075, 1.0, 6), tailMat)
-      f.scale.set(1, 1, 0.35)
-      f.rotation.x = Math.PI
-      f.castShadow = true
-      this.tail.add(at(f, s * 0.035, -0.5, 0))
+    // ── хвіст: віяло з довгих пір'їн, середні — найдовші ──
+    const tailCol = ruby ? mix(light, main, 0.4) : mix(0x22407e, main, 0.25)
+    const tailMat = mat(tailCol, 0.65)
+    const tailEdge = mat(mix(tailCol, 0x0d1a33, ruby ? 0.1 : 0.4), 0.65)
+    for (const [x, len, fan, m] of [[0, 0.85, 0, tailMat], [0.04, 0.62, 0.05, tailEdge], [0.07, 0.46, 0.1, tailEdge]] as const) {
+      for (const s of x ? sides : [0]) {
+        const f = new THREE.Mesh(leafGeo(len, 0.11, 0.025, 0.25), m)
+        f.rotation.y = Math.PI / 2
+        const holder = new THREE.Group()
+        holder.rotation.z = s * fan
+        holder.position.x = s * x
+        holder.add(at(f, 0, -len / 2, 0))
+        f.castShadow = true
+        this.tail.add(holder)
+      }
     }
-    this.tail.position.set(0, 0.32, -0.26)
-    this.tail.rotation.x = -0.55
-    this.body.add(this.tail)
+    this.tail.position.set(0, 0.07, -0.13)
+    this.tail.rotation.x = TAIL
+    this.torso.add(this.tail)
 
-    // голова: смугаста потилиця, світла «маска» спереду
-    const headMat = new THREE.MeshStandardMaterial({ map: headTexture(light, dark), roughness: 0.8 })
-    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.26, 22, 16), headMat)
+    // ── голова: на шиї, трохи попереду ──
+    this.neckAt(this.headBase)
+
+    const R = 0.21
+    const skullGeo = new THREE.SphereGeometry(R, 32, 20).rotateZ(Math.PI / 2)
+    const skull = new THREE.Mesh(skullGeo, new THREE.MeshStandardMaterial({ map: headTexture(light, dark, main), roughness: 0.8 }))
+    skull.scale.set(0.92, 1, 1.02)
     skull.castShadow = true
     this.head.add(skull)
-    // фіолетові щічки й чорні цятки на горлі
-    const cheek = mat(look.pattern === 'spot' || ruby ? mix(light, 0x9b8fd6, 0.4) : 0x6c4fd0, 0.6)
-    for (const s of sides) this.head.add(at(ball(cheek, 0.05, 0.6, 1.2, 0.6), s * 0.17, -0.12, 0.15))
-    const dot = mat(ruby ? mix(light, 0x777777, 0.3) : 0x15151a, 0.6)
-    for (const x of [-0.11, -0.04, 0.04, 0.11]) this.head.add(at(ball(dot, 0.022), x, -0.2, 0.19 - Math.abs(x) * 0.25))
+    /** точка на поверхні голови в напрямку (x, y, z) */
+    const on = (x: number, y: number, z: number, k = 1) => new THREE.Vector3(x * 0.92, y, z * 1.02).normalize().multiplyScalar(R * k)
+    const stick = (o: THREE.Object3D, p: THREE.Vector3) => {
+      o.position.copy(p)
+      o.lookAt(p.clone().multiplyScalar(2))
+      this.head.add(o)
+      return o
+    }
 
-    // дзьоб гачком і восковиця над ним: у хлопчика — синя, у дівчинки — коричнева
-    const beakMat = mat(0xe7bf86, 0.45)
-    // дзьоб — короткий гачок донизу, наполовину схований у пір'ї маски
-    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.13, 10), beakMat)
-    beak.rotation.x = Math.PI * 0.9
-    this.head.add(at(beak, 0, -0.06, 0.255))
-    this.jaw = at(ball(beakMat, 0.035, 1, 0.6, 1), 0, -0.1, 0.23)
+    // пухкі щічки маски під дзьобом — дзьоб ніби тоне в пір'ї
+    const maskMat = mat(light, 0.85)
+    for (const s of sides) this.head.add(at(ball(maskMat, 0.075, 1, 0.8, 0.85), s * 0.05, -0.085, 0.12))
+    // фіолетові плямки на щоках (у світлих — блідіші)
+    const cheekMat = mat(ruby ? mix(light, 0xb8a9e0, 0.45) : 0x5b3fc4, 0.55)
+    for (const s of sides) stick(ball(cheekMat, 0.048, 1, 1.25, 0.35), on(s * 0.78, -0.48, 0.45, 0.99))
+    // «намисто»: чорні цятки на горлі
+    const dotMat = mat(ruby ? mix(light, 0x8a8a8a, 0.35) : 0x121214, 0.6)
+    for (const [x, r] of [[-0.42, 0.024], [-0.2, 0.02], [0.2, 0.02], [0.42, 0.024]] as const) stick(ball(dotMat, r, 1, 1, 0.4), on(x, -0.78, 0.5, 1.0))
+
+    // дзьоб: гачок униз, наполовину в пір'ї; знизу — коротка нижня щелепа
+    const beakMat = mat(0xe8bf7e, 0.4)
+    // верхня щелепа — гачок: кругла основа й загнутий донизу та назад кінчик
+    const beak = new THREE.Group()
+    beak.add(ball(beakMat, 0.05, 1, 0.9, 0.8))
+    const hook = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.07, 10).translate(0, -0.035, 0), beakMat)
+    hook.position.set(0, -0.025, 0.02)
+    hook.rotation.x = -0.55
+    beak.add(hook)
+    beak.position.set(0, -0.035, R * 0.94)
+    this.head.add(beak)
+    this.jaw = at(ball(mat(0xd9ad6c, 0.5), 0.026, 1.1, 0.6, 1), 0, -0.085, R * 0.86)
     this.head.add(this.jaw)
-    const cere = ball(mat(sex === 'm' ? (ruby ? 0xd99ac0 : 0x3d6fd6) : 0xc9a17a, 0.5), 0.055, 1.3, 0.6, 0.7)
-    this.head.add(at(cere, 0, 0.02, 0.255))
+    // восковиця: у хлопчика — синя, у дівчинки — коричнева (у лютино-хлопчика — рожева)
+    const cere = mat(sex === 'm' ? (ruby ? 0xd99ac0 : 0x3a64d0) : 0xc39a72, 0.45)
+    this.head.add(at(ball(cere, 0.044, 1.35, 0.6, 0.75), 0, 0.022, R * 0.93))
 
-    // очі: темні (у лютино й альбіносів — червоні) з білим кільцем і відблиском
-    const eyeMat = mat(ruby ? 0x8a1020 : 0x0d0c0b, 0.25)
-    const ring = mat(0xf3efe6, 0.5)
+    // очі: темні (у лютино й альбіносів — червоні), з білим кільцем райдужки й відблиском
+    const eyeMat = mat(ruby ? 0x9a1224 : 0x0b0a0a, 0.2)
+    const iris = mat(0xf4efe4, 0.5)
     for (const s of sides) {
       const eye = new THREE.Group()
-      eye.position.set(s * 0.17, 0.05, 0.16)
-      eye.rotation.y = s * 0.75
-      eye.add(ball(ring, 0.058, 1, 1, 0.45), at(ball(eyeMat, 0.042, 1, 1, 0.6), 0, 0, 0.015), at(ball(0xffffff, 0.012), 0.012, 0.015, 0.04))
+      eye.add(ball(iris, 0.042, 1, 1, 0.45), at(ball(eyeMat, 0.031, 1, 1, 0.55), 0, 0, 0.012), at(ball(0xffffff, 0.009), 0.01, 0.012, 0.032))
+      stick(eye, on(s * 0.8, 0.2, 0.52, 0.97))
       this.eyes.push(eye)
-      this.head.add(eye)
     }
     this.head.position.copy(this.headBase)
 
-    // лапки: тонкі рожево-сірі, два пальці вперед і два назад
-    const legMat = mat(0xd5a3a0, 0.6)
+    // ── лапки: коротка цівка, два пальці вперед і два назад, пальці загнуті, ніби тримають жердинку ──
+    const legMat = mat(0xbf9a9c, 0.6)
     for (const s of sides) {
       const leg = new THREE.Group()
-      leg.position.set(s * 0.1, 0.24, 0.02)
-      leg.add(at(cyl(legMat, 0.025, 0.025, 0.24), 0, -0.12, 0))
-      for (const [dz, rx] of [[0.06, 1.2], [-0.05, -1.2]] as const) {
-        for (const dx of [-0.025, 0.025]) {
-          const toe = cyl(legMat, 0.015, 0.012, 0.12)
-          toe.rotation.x = rx
-          leg.add(at(toe, dx, -0.235, dz))
+      leg.position.set(s * 0.085, 0.14, 0.05)
+      leg.add(at(cyl(legMat, 0.024, 0.022, 0.13), 0, -0.06, 0))
+      for (const [dz, dir] of [[1, 1], [-1, -1]] as const) {
+        for (const dx of [-0.022, 0.022]) {
+          const toe = new THREE.Group()
+          toe.position.set(dx, -0.125, 0)
+          toe.rotation.y = dx * 4 * dir
+          const a = at(cyl(legMat, 0.014, 0.012, 0.07), 0, 0, dz * 0.035)
+          a.rotation.x = Math.PI / 2
+          const b = at(cyl(0x5c5050, 0.011, 0.004, 0.04), 0, -0.012, dz * 0.075)
+          b.rotation.x = Math.PI / 2 + dz * 0.9
+          toe.add(a, b)
+          leg.add(toe)
         }
       }
       this.legs.push(leg)
       this.whole.add(leg)
     }
 
-    this.whole.add(this.body, this.head)
+    this.whole.add(this.torso, this.head)
     this.root.add(this.whole)
 
-    this.hitbox = new THREE.Mesh(new THREE.SphereGeometry(0.85, 10, 8), new THREE.MeshBasicMaterial({ visible: false }))
-    this.hitbox.position.set(0, 0.7, 0)
+    this.hitbox = new THREE.Mesh(new THREE.SphereGeometry(0.75, 10, 8), new THREE.MeshBasicMaterial({ visible: false }))
+    this.hitbox.position.set(0, 0.62, 0)
     this.root.add(this.hitbox)
 
     this.bubble = new THREE.Sprite(new THREE.SpriteMaterial({ depthTest: false, transparent: true }))
     this.bubble.scale.set(0.8, 0.8, 1)
-    this.bubble.position.set(0, 1.85, 0)
+    this.bubble.position.set(0, 1.6, 0)
     this.bubble.renderOrder = 100
     // значок без картинки — білий квадрат: ховаємо, поки animate його не намалює
     this.bubble.visible = false
     this.root.add(this.bubble)
 
-    this.baseScale = 1.05 * look.size
+    this.baseScale = 1.25 * look.size
     this.root.scale.setScalar(this.baseScale)
     this.root.rotation.order = 'YXZ'
     this.phase = (seed % 100) / 10
   }
 
-  /** пташеня: менше, з більшою головою */
+  /** де шия (під голову) за нинішнього нахилу й пухнастості тулуба — голова завжди сидить на шиї */
+  private neckAt(out: THREE.Vector3) {
+    const T = this.torso, r = T.rotation.x
+    const y = 0.86, z = 0.05 * T.scale.z
+    return out.set(0, T.position.y + y * Math.cos(r) - z * Math.sin(r), T.position.z + y * Math.sin(r) + z * Math.cos(r))
+  }
+
+  /** пташеня: менше, голова більша, хвостик короткий, пір'я пухкіше */
   setGrowth(g: number) {
-    this.root.scale.setScalar(this.baseScale * (0.5 + 0.5 * g))
-    this.head.scale.setScalar(1 + 0.35 * (1 - g))
+    this.root.scale.setScalar(this.baseScale * (0.55 + 0.45 * g))
+    this.head.scale.setScalar(1 + 0.3 * (1 - g))
+    this.tail.scale.setScalar(0.35 + 0.65 * g)
+    const fluff = 1 + 0.12 * (1 - g)
+    this.torsoMesh.scale.set(fluff, 1, fluff)
   }
 
   private detail = 0
@@ -265,7 +368,7 @@ export class BirdModel {
       if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere()
       let s = 1
       for (let q: THREE.Object3D | null = m; q && q !== this.root; q = q.parent) s *= Math.max(q.scale.x, q.scale.y, q.scale.z)
-      if (m.geometry.boundingSphere!.radius * s < 0.07) this.fine!.push(m)
+      if (m.geometry.boundingSphere!.radius * s < 0.06) this.fine!.push(m)
     })
     return this.fine
   }
@@ -298,123 +401,150 @@ export class BirdModel {
     const flying = a === 'fly' || st.air
     this.phase += dt * (moving ? 9 : 2)
     const p = this.phase, t = st.t
-    const W = this.whole, B = this.body, H = this.head
+    const W = this.whole, T = this.torso, H = this.head
 
     W.position.set(0, 0, 0)
     W.rotation.set(0, 0, 0)
-    B.scale.set(1, 1, 1)
+    T.rotation.x = LEAN
+    T.scale.set(1, 1, 1)
     H.position.copy(this.headBase)
     H.rotation.set(0, 0, 0)
     this.jaw.rotation.x = 0
-    this.tail.rotation.x = -0.55
-    for (const l of this.legs) { l.visible = true; l.rotation.set(0, 0, 0); l.scale.set(1, 1, 1) }
-    let wing = 0.05
+    this.tail.rotation.set(TAIL, 0, 0)
+    this.tail.scale.x = 1
+    for (const l of this.legs) { l.visible = true; l.rotation.set(0, 0, 0); l.scale.set(1, 1, 1); l.position.y = 0.14 }
+    // крило: out — наскільки розкрите вбік (0 — складене), lift — підняте над спиною
+    let out = 0, lift = 0
     let eyesOpen = 1
 
     // голову повертає ривками — як справжні птахи: дивиться то одним оком, то іншим
     this.yawT -= dt
     if (this.yawT <= 0) {
-      this.yawT = 0.6 + Math.random() * 2.2
-      this.yawGoal = (Math.random() - 0.5) * 1.4
+      this.yawT = 0.5 + Math.random() * 2.2
+      this.yawGoal = (Math.random() - 0.5) * 1.5
     }
-    this.yaw += (this.yawGoal - this.yaw) * (1 - Math.exp(-dt * 18))
+    this.yaw += (this.yawGoal - this.yaw) * (1 - Math.exp(-dt * 20))
 
     // дихання — пір'я ледь здіймається
-    const breath = 1 + Math.sin(t * 2.4) * 0.02
-    B.scale.set(breath, breath, breath)
+    const breath = 1 + Math.sin(t * 2.6) * 0.018
+    T.scale.set(breath, 1, breath)
 
     if (flying) {
-      // летить: крила махають, тільце горизонтально, лапки підібрані
-      wing = 0.35 + Math.sin(t * 34) * 1.05
-      W.rotation.x = 0.55
-      W.position.y = 0.15
-      for (const l of this.legs) { l.rotation.x = -1.1; l.scale.set(1, 0.6, 1) }
-      this.tail.rotation.x = -0.95
+      // летить: тулуб горизонтально, голова дивиться вперед, крила махають, хвіст розкритий, лапки підібрані
+      W.rotation.x = 0.95
+      W.position.y = 0.25
+      H.rotation.x = -0.85
+      const beat = Math.sin(t * 30)
+      out = 1.25 + beat * 0.85
+      lift = 0.3 + beat * 0.25
+      this.tail.rotation.x = TAIL + 0.2
+      this.tail.scale.x = 1.6
+      for (const l of this.legs) { l.rotation.x = -1.3; l.scale.set(1, 0.7, 1) }
     } else if (moving) {
-      // по жердинці й дну — дрібними стрибками
-      W.position.y = Math.abs(Math.sin(p)) * 0.1
-      W.rotation.x = 0.15
-      this.legs.forEach((l, i) => (l.rotation.x = Math.sin(p + i * Math.PI) * 0.35))
+      // по жердинці й дну — дрібними стрибками, кивая головою
+      W.position.y = Math.abs(Math.sin(p)) * 0.09
+      W.rotation.x = 0.12
+      this.legs.forEach((l, i) => (l.rotation.x = Math.sin(p + i * Math.PI) * 0.3))
+      H.rotation.x = Math.sin(p * 2) * 0.08
       H.rotation.y = this.yaw * 0.3
+      this.tail.rotation.x = TAIL + Math.sin(p) * 0.08
     } else {
       switch (a) {
         case 'brood': {
-          // висиджує: пухнаста кулька на яйцях, лапок не видно; зрідка перевертає яйця дзьобом
-          W.position.y = -0.22
-          B.scale.set(1.16, 1.06, 1.12)
+          // висиджує: низько, настовбурчена кулька, лапок не видно; зрідка перевертає яйця дзьобом
+          W.position.y = -0.17
+          T.rotation.x = LEAN + 0.35
+          T.scale.set(1.2, 0.95, 1.18)
           for (const l of this.legs) l.visible = false
+          this.tail.rotation.x = TAIL + 0.5
           const turn = Math.max(0, Math.sin(t * 0.55) - 0.86) * 7
-          H.rotation.x = turn * 0.9
-          H.position.y -= turn * 0.08
-          W.rotation.z = Math.sin(t * 0.9) * 0.04
-          eyesOpen = turn > 0.1 ? 1 : 0.45
-          this.tail.rotation.x = -0.25
+          H.position.y -= 0.02 + turn * 0.1
+          H.position.z += turn * 0.06
+          H.rotation.x = turn * 1.0
+          H.rotation.y = turn ? 0 : this.yaw * 0.4
+          W.rotation.z = Math.sin(t * 0.9) * 0.035
+          eyesOpen = turn > 0.1 ? 1 : 0.4
           break
         }
         case 'sleep':
-          // спить: пір'я настовбурчене, голова під крилом, одна лапка підібрана
-          B.scale.set(1.14, 1.05, 1.12)
-          H.rotation.set(0.35, 2.5, 0)
-          H.position.y -= 0.12
+          // спить: пухнастий, голова повернута назад і захована в пір'я спини, одна лапка підібрана
+          T.scale.set(1.14, 1, 1.12)
+          H.rotation.set(0.25, 2.7, 0)
+          H.position.y -= 0.1
+          H.position.z -= 0.12
           eyesOpen = 0
           this.legs[1].visible = false
           break
         case 'eat': case 'eatHand': case 'hay': case 'bowl': case 'drink': case 'sniff': {
-          // клює: голова вниз-вгору
+          // клює: нахиляється, голова вниз-угору
           const peck = Math.max(0, Math.sin(t * 8))
-          W.rotation.x = 0.3
-          H.rotation.x = 0.4 + peck * 0.7
+          W.rotation.x = 0.35
+          H.rotation.x = 0.5 + peck * 0.6
           H.position.z += peck * 0.05
+          this.jaw.rotation.x = peck * 0.4
           break
         }
         case 'groom': {
-          // чистить пір'я під крилом
+          // чистить пір'я: дзьоб під крилом, крило трохи відставлене
           const sd = Math.sin(t * 0.4) > 0 ? 1 : -1
-          H.rotation.set(0.6, sd * 1.9, 0)
-          H.position.x += sd * 0.06
-          H.position.y += Math.sin(t * 22) * 0.012
-          wing = sd > 0 ? 0.25 : 0.05
+          H.rotation.set(0.7, sd * 1.7, 0)
+          H.position.x += sd * 0.05
+          H.position.y -= 0.05 + Math.abs(Math.sin(t * 20)) * 0.012
+          this.wings[sd > 0 ? 1 : 0].userData.groom = true
+          out = 0
+          lift = 0
           break
         }
         case 'rearLick':
           // перебирає хвіст
-          H.rotation.set(0.9, 2.6, 0)
-          this.tail.rotation.x = -0.25
+          H.rotation.set(1.0, 2.7, 0)
+          H.position.y -= 0.12
+          this.tail.rotation.set(TAIL + 0.2, 0.4, 0)
           break
         case 'stretch':
-          // потягується: крило вбік і лапку назад
-          wing = 1.1
-          this.legs[0].rotation.x = -0.9
+          // потягується: обидва крила вгору над спиною, потім — одне з лапкою назад
+          if (Math.sin(t * 0.8) > 0) { out = 0.4; lift = 1.1 } else { this.legs[0].rotation.x = -0.9 }
           break
         case 'itch':
-          // чухає голівку лапкою
-          this.legs[0].rotation.set(-1.6, 0, 0.4)
-          this.legs[0].position.y = 0.4
-          H.rotation.z = 0.35 + Math.sin(t * 25) * 0.05
+          // чухає голівку лапкою з-під крила
+          this.legs[0].rotation.set(-1.7, 0, 0.5)
+          this.legs[0].position.y = 0.36
+          H.rotation.z = 0.4 + Math.sin(t * 25) * 0.05
+          H.rotation.x = 0.2
           break
         case 'sing': case 'mirror': case 'cuddle': case 'lick':
-          // щебече: голова кивками, дзьобик відкривається
-          H.rotation.x = Math.sin(t * 9) * 0.18
+          // щебече: кивки, дзьобик відкривається, хвіст смикається
+          H.rotation.x = Math.sin(t * 9) * 0.2
           H.rotation.y = this.yaw * 0.5
-          this.jaw.rotation.x = Math.max(0, Math.sin(t * 17)) * 0.6
-          this.tail.rotation.x = -0.55 + Math.sin(t * 9) * 0.1
+          this.jaw.rotation.x = Math.max(0, Math.sin(t * 17)) * 0.5
+          this.tail.rotation.x = TAIL + Math.sin(t * 9) * 0.1
+          T.rotation.x = LEAN + Math.sin(t * 4.5) * 0.04
           break
         case 'held':
-          wing = 0.35 + Math.sin(t * 10) * 0.1
+          out = 0.3 + Math.sin(t * 10) * 0.1
           break
         case 'petted':
-          eyesOpen = 0.35
+          eyesOpen = 0.3
           H.rotation.z = 0.3
-          B.scale.set(1.08, 1.03, 1.08)
+          H.rotation.x = 0.25
+          T.scale.set(1.08, 1, 1.08)
           break
         default:
           H.rotation.y = this.yaw
           H.rotation.x = Math.sin(t * 0.7) * 0.06
-          this.tail.rotation.x = -0.55 + Math.max(0, Math.sin(t * 1.3) - 0.9) * 2
+          // зрідка струшується: хвіст смикнувся
+          this.tail.rotation.y = Math.max(0, Math.sin(t * 1.3) - 0.92) * 3 * Math.sin(t * 30)
       }
     }
 
-    for (const w of this.wings) w.rotation.z = (w.userData.side as number) * wing
+    // голова — на шиї: зсуви пози додаються до того, куди шия переїхала з нахилом тулуба
+    H.position.sub(this.headBase).add(this.neckAt(this.tmp))
+    for (const w of this.wings) {
+      const s = w.userData.side as number
+      const groom = !!w.userData.groom
+      w.userData.groom = false
+      w.rotation.set(-lift * 0.4 + (groom ? -0.25 : 0), s * lift * 0.5, s * (out + (groom ? 0.35 : 0)))
+    }
     for (const e of this.eyes) e.scale.y = Math.max(0.12, eyesOpen)
 
     // значок — як у тваринок: коли щось не так, коли щойно щось сталося, і поки спить
@@ -428,6 +558,6 @@ export class BirdModel {
     const show = social !== null || ALERT.has(e) || e === 'loved' || e === 'sleeping' || this.flashT > 0
     this.setBubble(social ?? EMOTIONS[e].icon)
     this.bubble.visible = show
-    this.bubble.position.y = 1.85 + Math.sin(t * 2) * 0.07
+    this.bubble.position.y = 1.6 + Math.sin(t * 2) * 0.07
   }
 }
