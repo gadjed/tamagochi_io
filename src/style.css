@@ -87,6 +87,8 @@ button.danger { margin-top: 16px; background: #ffe3e3; color: #c92a2a; }
 .task .bar-mini em { display: block; height: 100%; border-radius: 99px; background: #f08c00; transition: width .2s; }
 .task.done .bar-mini em { background: #40c057; }
 .task .reward { font-size: 13px; font-weight: 600; padding-right: 4px; }
+.preview-slot { display: flex; justify-content: center; margin: -4px 0 4px; }
+.preview-3d { width: 168px; height: 168px; border-radius: 20px; background: radial-gradient(circle at 50% 40%, #fff9ef, #f1e4d2); }
 .rename { display: flex; gap: 6px; margin: 4px 0 10px; }
 .rename input { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 99px; border: 1px solid #e0d4c4; font: inherit; }
 .rename button { white-space: nowrap; }

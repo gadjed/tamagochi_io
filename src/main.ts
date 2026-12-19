@@ -615,6 +615,8 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
   const catEnts = new Map<number, CatEnt>()
   /** котик під курсором */
   let catHover: CatEnt | null = null
+  /** котик, по якому натиснули: короткий тиць — відкрити його «Характер» */
+  let tapCat: CatEnt | null = null
   function addCat(c: Cat, at?: { x: number; z: number }) {
     const model = new CatModel(c.seed)
     apt.inner.add(model.root)
@@ -1249,6 +1251,7 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
     pressed = true
     pressAt = performance.now()
     grabPet = hover
+    tapCat = overCat ? catHover : null
     if (hover && hover.pet.id !== s.selected) {
       s.selected = hover.pet.id
       ui.renderPets(true)
@@ -1297,6 +1300,11 @@ function run(s: Save, persistent = true, after?: (g: Game) => void) {
       else { const d = drag; drag = null; world.scene.remove(d.ghost); d.src.visible = true }
     }
     if (e.type === 'pointerup' && ui.tool === 'food' && performance.now() - pressAt < 300) dropFood()
+    // коротко тицьнули рукою по котику (не гладили) — відкрити його «Характер»
+    const tapped = tapCat
+    tapCat = null
+    if (e.type === 'pointerup' && tapped && (ui.tool === 'hand' || ui.tool === 'carry') && performance.now() - pressAt < 250 &&
+        tapped.brain.kind !== 'held') ui.openCat(tapped.cat.id)
   }
   canvas.addEventListener('pointerup', release)
   canvas.addEventListener('pointercancel', release)

@@ -14,10 +14,11 @@ import { bioBlocker, getRel, homeBlocker, relKey, relLabel } from './social'
 import { catSpace, FIX_PRICE, UNFIX_PRICE, fixBlocker, homeBlock, leftText, PILL_PRICE, pillLeft, takePill } from './breeding'
 import { cageBlocker, cageById, canPay, pay, petById, type Pet, type Save, type Sex, type TrickId } from './state'
 import { sound } from './sound'
-import { CAT_GEAR, CAT_MAX, CAT_PRICE, isKitten, type CatGear, type CatSex } from './cats'
+import { CAT_ADULT, CAT_GEAR, CAT_MAX, CAT_PRICE, catPregnancy, catScale, isKitten, type CatGear, type CatSex } from './cats'
+import { Preview } from './scene/preview'
 
 const TOOLS: { id: Tool; icon: string; name: string; hint: string }[] = [
-  { id: 'hand', icon: '✋', name: 'Рука', hint: 'Затисни і повільно водь по тваринці чи котику, щоб погладити. Клік — вибрати тваринку. Затисни на предметі (миска, м\'ячик, будиночок, тарілка чи чашка в квартирі…) — переставиш, R — повернути' },
+  { id: 'hand', icon: '✋', name: 'Рука', hint: 'Затисни і повільно водь по тваринці чи котику, щоб погладити. Клік — вибрати тваринку, а по котику — відкрити його «Характер». Затисни на предметі (миска, м\'ячик, будиночок, тарілка чи чашка в квартирі…) — переставиш, R — повернути' },
   { id: 'food', icon: '🥕', name: 'Їжа', hint: 'Клік — покласти їжу. Корм 🟤 кліком по мисці — насипати повну миску (тваринки їдять самі), сіно 🌾 по сінниці — наповнити її. Затримай біля тваринки — погодувати з руки (треба довіра)' },
   { id: 'scoop', icon: '🧹', name: 'Совок', hint: 'Клік по какульці чи залишках їжі — у совок (вміщає 10). Повний совок висип у смітник 🗑️ у кутку вітальні, подвійний клік деінде — висипле на підлогу. Затисни і водь — почистити підстилку. Клік по котику — ругати, водь поруч — прогнати' },
   { id: 'water', icon: '💧', name: 'Глечик', hint: 'Затисни над поїлкою, щоб налити води' },
@@ -209,7 +210,7 @@ export interface UIHooks {
   account(): void
 }
 
-type Modal = 'shop' | 'kitchen' | 'traits' | 'goals' | 'adopt' | 'settings'
+type Modal = 'shop' | 'kitchen' | 'traits' | 'goals' | 'adopt' | 'settings' | 'cat'
 
 export class UI {
   tool: Tool = 'hand'
@@ -226,6 +227,10 @@ export class UI {
   private shownModal: Modal | null = null
   private adoptDraft: { species: Species; sex: Sex; look: Look; name: string } | null = null
   private petsKey = ''
+  /** котик, чий «Характер» відкрито */
+  private catId = 0
+  /** тваринка чи котик крупним планом у «Характері» */
+  private preview = new Preview()
 
   constructor(private s: Save, private h: UIHooks) {
     this.focusCage = s.cages[0].id
@@ -314,6 +319,7 @@ export class UI {
     }
     dlg.onkeydown = (e) => {
       if (e.key === 'Enter' && (e.target as HTMLElement).id === 'rename-pet') this.rename()
+      if (e.key === 'Enter' && (e.target as HTMLElement).id === 'rename-cat') this.renameCat()
     }
     dlg.onchange = (e) => {
       if ((e.target as HTMLInputElement).type === 'range') this.h.change()
@@ -372,6 +378,8 @@ export class UI {
       if (d.move) { this.h.movePet(this.s.selected, Number(d.move)); this.render() }
       if (d.selectPet) { this.h.select(Number(d.selectPet)); this.render() }
       if (d.rename !== undefined) this.rename()
+      if (d.renameCat !== undefined) this.renameCat()
+      if (d.openCat) this.openCat(Number(d.openCat))
       if (d.account !== undefined) this.h.account()
       if (d.reset !== undefined) {
         if (this.confirmReset) return this.h.reset()
@@ -586,8 +594,8 @@ export class UI {
   /** перемалювати відкрите вікно, якщо воно залежить від стану */
   refresh() {
     const active = document.activeElement as HTMLInputElement | null
-    if (active?.type === 'range' || active?.id === 'rename-pet') return
-    if (this.modal === 'traits' || this.modal === 'shop' || this.modal === 'settings') this.render()
+    if (active?.type === 'range' || active?.id === 'rename-pet' || active?.id === 'rename-cat') return
+    if (this.modal === 'traits' || this.modal === 'shop' || this.modal === 'settings' || this.modal === 'cat') this.render()
   }
 
   private get cage() {
@@ -783,13 +791,73 @@ export class UI {
               <div class="bar-mini"><em style="width:${pct}%"></em></div>
               <small class="ach-count">${has ? '✅ Виконано' : achieveProgressText(p)}</small></div></div>`
         }).join('')}</div>`
-    } else body = this.traitsBody()
+    } else if (this.modal === 'cat') body = this.catBody()
+    else body = this.traitsBody()
     // те саме вікно перемальовується (купівля, повзунки) — прокрутка лишається, де була
     const old = dlg.querySelector<HTMLElement>('.card')
     const keep = old && this.shownModal === this.modal ? old.scrollTop : 0
     dlg.innerHTML = `<div class="card"><button class="x" data-close>✕</button>${body}</div>`
     dlg.querySelector<HTMLElement>('.card')!.scrollTop = keep
     this.shownModal = this.modal
+    this.mountPreview()
+  }
+
+  /** «Характер» котика: клік рукою по котику */
+  openCat(id: number) {
+    if (!this.s.cats.some((c) => c.id === id)) return
+    this.catId = id
+    this.open('cat')
+  }
+
+  /** полотно прев'ю — у слот щойно намальованого вікна */
+  private mountPreview() {
+    const slot = document.querySelector<HTMLElement>('#modal .preview-slot')
+    if (!slot) return
+    if (this.modal === 'traits') {
+      const p = this.pet
+      this.preview.show({
+        kind: 'pet', key: `p${p.id}:${isAdult(p) ? 1 : Math.round(growth(p) * 10)}`, species: p.species, look: p.look,
+        growth: growth(p), fur: p.stats.fur, belly: pregnancyProgress(p),
+      })
+    } else if (this.modal === 'cat') {
+      const c = this.s.cats.find((x) => x.id === this.catId)
+      if (!c) return
+      this.preview.show({ kind: 'cat', key: `c${c.id}:${Math.round(catScale(c) * 10)}`, seed: c.seed, scale: catScale(c) })
+    }
+    slot.append(this.preview.canvas)
+  }
+
+  private catBody() {
+    const s = this.s
+    const c = s.cats.find((x) => x.id === this.catId)
+    if (!c) return '<p>Котика вже нема</p>'
+    const mom = c.mom ? s.cats.find((x) => x.id === c.mom) : undefined
+    const kids = s.cats.filter((k) => k.mom === c.id)
+    const st = c.stats
+    const bar = (icon: string, name: string, v: number) =>
+      `<div class="bar wide"><span>${icon} ${name}</span><div><em style="width:${Math.round(v)}%"></em></div><b>${Math.round(v)}</b></div>`
+    const age = isKitten(c) ? `кошеня, підросло на ${Math.round(((c.age ?? CAT_ADULT) / CAT_ADULT) * 100)}%` : 'дорослий вік'
+    return `
+      <div class="preview-slot"></div>
+      <h2>🐈 ${esc(c.name)} ${sexIcon(c.sex)}</h2>
+      <div class="rename">
+        <input id="rename-cat" maxlength="20" value="${esc(c.name)}" placeholder="Нове ім'я" aria-label="Нове ім'я" />
+        <button data-rename-cat>✏️ Перейменувати</button>
+      </div>
+      <p class="muted">${c.sex === 'f' ? 'Кішечка' : 'Котик'} · ${age}${mom ? ` · мама: ${esc(mom.name)}` : ''}</p>
+      ${c.pregnancy ? `<p>🤰 Чекає кошенят: ${Math.round(catPregnancy(c) * 100)}%</p>` : ''}
+      ${kids.length ? `<p>Кошенята: ${kids.map((k) => `<button class="link" data-open-cat="${k.id}">${esc(k.name)} ${sexIcon(k.sex)}</button>`).join(', ')}</p>` : ''}
+      ${bar('🍽️', 'Ситість', st.satiety)}
+      ${bar('💧', 'Вода', st.hydration)}
+      ${bar('⚡', 'Енергія', st.energy)}
+      ${bar('🎾', 'Веселощі', st.fun)}
+      ${c.fav ? `<p>Улюблена іграшка: <b>${CAT_GEAR[c.fav].icon} ${CAT_GEAR[c.fav].name}</b></p>` : ''}
+      <p>Кошенята: ${c.fixed
+        ? `<b>✂️ ${c.sex === 'f' ? 'стерилізована' : 'кастрований'}</b> — кошенят не буде
+          <button data-unfix-cat="${c.id}" ${!canPay(s, UNFIX_PRICE.cat) ? 'disabled' : ''}>🩺 Скасувати · 🪙 ${UNFIX_PRICE.cat}</button>`
+        : `${s.settings?.noBreed ? '<b>🚫 вимкнено в налаштуваннях</b>' : pillLeft(s) ? `<b>💊 таблетки ще ${leftText(pillLeft(s))}</b>` : 'можливі'}
+          <button data-fix-cat="${c.id}" ${fixBlocker(c) || !canPay(s, FIX_PRICE.cat) ? 'disabled' : ''} title="${fixBlocker(c) ?? 'Кошенят не буде, а бійок — менше. Скасувати можна, але дорожче'}">🩺 Стерилізувати · 🪙 ${FIX_PRICE.cat}</button>`}</p>
+      <p class="muted">Погладь рукою ✋ — муркоче, але довго не терпить. Пір'їнкою 🪶 — гратиметься.</p>`
   }
 
   /** куди оселиться тваринка цього виду, або причина, чому нікуди */
@@ -941,6 +1009,18 @@ export class UI {
       ${TRAITS.map(([id, name]) => row('trait', id, '', name, p.traits[id])).join('')}`
   }
 
+  private renameCat() {
+    const c = this.s.cats.find((x) => x.id === this.catId)
+    const name = document.querySelector<HTMLInputElement>('#rename-cat')?.value.trim() ?? ''
+    if (!c) return
+    if (!name) return this.toast('Ім\'я не може бути порожнім')
+    if (name === c.name) return
+    c.name = name.slice(0, 20)
+    this.toast(`✏️ Тепер це ${c.name}`)
+    this.h.change()
+    this.render()
+  }
+
   /** перейменувати вибрану тваринку з поля у вікні характеру */
   private rename() {
     const input = document.querySelector<HTMLInputElement>('#rename-pet')
@@ -970,6 +1050,7 @@ export class UI {
     }).join('')
     const parents = p.parents?.map((id) => petById(s, id)?.name).filter(Boolean)
     return `
+      <div class="preview-slot"></div>
       <h2>📖 ${esc(p.name)} ${sexIcon(p.sex)}</h2>
       <div class="rename">
         <input id="rename-pet" maxlength="20" value="${esc(p.name)}" placeholder="Нове ім'я" aria-label="Нове ім'я" />
